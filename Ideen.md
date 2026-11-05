@@ -8,6 +8,12 @@ Stand: Analyse nach dem Redesign. Aufwand grob geschätzt (S = Stunden, M = ein 
   (Videovorschau, Filmstreifen, Wellenform), per Griffen oder Zeitfeldern zuschneiden, einzeln
   oder alle auf einmal speichern. „Für alle" schneidet bei jeder Datei gleich viel vom Anfang und
   vom Ende ab. Ausgabe in `trim - converted/`, Originale bleiben unverändert.
+- **Lautheit nach EBU R128** — zweistufig mit `loudnorm` (messen, dann linear auf Ziel-LUFS),
+  True Peak einstellbar; als Alternative zur Spitzenpegel-Normalisierung.
+- **Stille am Anfang/Ende entfernen** — per `silencedetect` vermessen und exakt geschnitten,
+  mit Schwelle und Rand; Pausen in der Mitte bleiben.
+- **Ton entfernen / abtrennen** bei Videos — Video ohne Ton, auf Wunsch der Ton als eigene
+  Datei (mp3/wav/opus) mit gleichem Namen daneben.
 
 ## Schneller und angenehmer arbeiten
 
@@ -28,7 +34,6 @@ Stand: Analyse nach dem Redesign. Aufwand grob geschätzt (S = Stunden, M = ein 
 
 | Idee | Nutzen | Aufwand |
 |---|---|---|
-| **Ton entfernen / Audio extrahieren** (Video → mp3/wav direkt) | Häufiger Handgriff, heute nur über Umwege | S |
 | **Standbild exportieren** (Frame an Position X oder das Vorschaubild) | Thumbnails für Kurse/Apps | S |
 | **GIF-Export** mit Palette, FPS und Breite | Kurze Animationen für Präsentationen | S |
 | **FPS ändern, Ziel-Dateigröße** (z. B. „unter 20 MB“ per Zwei-Pass) | Upload-Limits einhalten | M |
@@ -41,10 +46,9 @@ Stand: Analyse nach dem Redesign. Aufwand grob geschätzt (S = Stunden, M = ein 
 
 | Idee | Nutzen | Aufwand |
 |---|---|---|
-| **Lautheit nach EBU R128** (`loudnorm`) zusätzlich zur Peak-Normalisierung | Gleich laute Dateien statt nur gleicher Spitzen | S |
-| **Stille am Anfang/Ende automatisch entfernen** (`silenceremove`) | Ideal für TTS-/Sprachaufnahmen | S |
 | **Ein-/Ausblenden** in Sekunden | Kein Knacken am Schnitt | S |
 | **Kanäle trennen/zusammenführen**, Mono-Mixdown | Aufnahmen mit Stereomikro bereinigen | S |
+| **Pausen in der Mitte kürzen** (auf max. X s) | Sprachaufnahmen straffen | S |
 
 ## Bild
 

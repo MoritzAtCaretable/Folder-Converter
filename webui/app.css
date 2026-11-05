@@ -205,6 +205,8 @@ button{font:inherit;color:inherit}
 .num .unit{font-family:var(--ct_font_regular);font-size:13px;color:var(--tx2);white-space:nowrap}
 .num.w108{width:108px;flex:none}
 .num.w140{width:140px;flex:none}
+.num.w120{width:120px;flex:none}
+.seg.fmt3{width:216px;flex:none}
 .num.w150{width:150px;flex:none}
 .g-audio{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1fr) minmax(0,1fr);gap:10px}
 .g-imgop{display:grid;grid-template-columns:minmax(0,1fr) 150px;gap:10px}

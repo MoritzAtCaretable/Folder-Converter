@@ -240,15 +240,25 @@ DEFAULT_FORM = {
     "img_ai_matting": False, "img_ai_fg": 240, "img_ai_bg": 10,
     "img_ai_mat_erode": 10,
     "img_upscale": False, "img_upscale_factor": "4", "img_upscale_mode": "Photo",
+    # loudness normalization (EBU R128) as an alternative to peak normalization
+    "norm_mode": "peak", "target_lufs": -16.0, "target_tp": -1.5,
+    # cut silence at the start/end of audio files
+    "silence": False, "silence_db": -50.0, "silence_pad": 0.1,
+    # video targets: keep the audio track, drop it, or save it as its own file
+    "audio_mode": "keep", "split_format": "mp3",
 }
+
+NORM_MODES = ["peak", "loudness"]
+AUDIO_MODES = ["keep", "remove", "split"]
 
 INT_FIELDS = {"width", "height", "crf", "img_width", "img_height", "img_quality",
               "img_trim_l", "img_trim_r", "img_trim_t", "img_trim_b",
               "img_ai_erode", "img_ai_fg", "img_ai_bg", "img_ai_mat_erode"}
 FLOAT_FIELDS = {"target_db", "trim_start", "trim_end",
-                "img_bg_similarity", "img_bg_blend", "img_ai_feather"}
+                "img_bg_similarity", "img_bg_blend", "img_ai_feather",
+                "target_lufs", "target_tp", "silence_db", "silence_pad"}
 BOOL_FIELDS = {"resize", "normalize", "trim", "img_resize", "img_trim",
-               "img_ai_matting", "img_upscale"}
+               "img_ai_matting", "img_upscale", "silence"}
 
 DEFAULT_PRESETS = {
     "To Opus (peak normalize)": {
@@ -289,6 +299,12 @@ def coerce_form(values):
             form[key] = str(v).strip()
     if form["target"] not in TARGET_FORMATS:
         raise ValueError(f"unknown target format: {form['target']}")
+    if form["norm_mode"] not in NORM_MODES:
+        form["norm_mode"] = "peak"
+    if form["audio_mode"] not in AUDIO_MODES:
+        form["audio_mode"] = "keep"
+    if form["split_format"] not in AUDIO_FORMATS:
+        form["split_format"] = "mp3"
     return form
 
 
@@ -457,7 +473,7 @@ class ConversionEngine:
             [self.ffmpeg, "-hide_banner", "-i", str(src)],
             capture_output=True, text=True, errors="replace", creationflags=NO_WINDOW)
         info = {"duration": None, "video": False, "audio": False,
-                "width": None, "height": None, "acodec": ""}
+                "width": None, "height": None, "acodec": "", "rate": None}
         m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", result.stderr)
         if m:
             info["duration"] = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
@@ -471,7 +487,66 @@ class ConversionEngine:
                 info["audio"] = True
                 c = re.search(r"Audio:\s*([\w-]+)", line)
                 info["acodec"] = c.group(1) if c else ""
+                r = re.search(r"(\d+) Hz", line)
+                info["rate"] = int(r.group(1)) if r else None
         return info
+
+    @staticmethod
+    def _window_filter(window):
+        if window is None:
+            return ""
+        return f"atrim=start={window[0]:.3f}:end={window[1]:.3f},asetpts=PTS-STARTPTS,"
+
+    def measure_loudness(self, src, target_lufs, target_tp, window=None):
+        """First loudnorm pass (EBU R128). Returns {"filter", "input_i"} for a
+        linear second pass, or None if the audio is silent/unreadable."""
+        af = (self._window_filter(window)
+              + f"loudnorm=I={target_lufs}:TP={target_tp}:LRA=11:print_format=json")
+        result = subprocess.run(
+            [self.ffmpeg, "-hide_banner", "-i", str(src), "-vn", "-af", af, "-f", "null", "-"],
+            capture_output=True, text=True, errors="replace", creationflags=NO_WINDOW)
+        blocks = re.findall(r"\{[^{}]*\}", result.stderr)
+        try:
+            m = json.loads(blocks[-1])
+            measured = {k: float(m[k]) for k in
+                        ("input_i", "input_tp", "input_lra", "input_thresh", "target_offset")}
+        except (IndexError, KeyError, ValueError):
+            return None
+        if not all(abs(v) < 1e6 for v in measured.values()):   # -inf: digital silence
+            return None
+        # linear (pure gain) mode needs a target range at least as wide as the source's
+        lra = min(20, max(11, int(measured["input_lra"]) + 1))
+        return {"input_i": measured["input_i"], "filter": (
+            f"loudnorm=I={target_lufs}:TP={target_tp}:LRA={lra}"
+            f":measured_I={measured['input_i']}:measured_TP={measured['input_tp']}"
+            f":measured_LRA={measured['input_lra']}:measured_thresh={measured['input_thresh']}"
+            f":offset={measured['target_offset']}:linear=true")}
+
+    def detect_silence_window(self, src, window, threshold_db, pad):
+        """Shrink `window` (start, end) by the silence at its start and end.
+        Returns (start, end) or None when everything in it is silent."""
+        a, b = window
+        af = self._window_filter(window) + f"silencedetect=noise={threshold_db}dB:d=0.05"
+        result = subprocess.run(
+            [self.ffmpeg, "-hide_banner", "-i", str(src), "-vn", "-af", af, "-f", "null", "-"],
+            capture_output=True, text=True, errors="replace", creationflags=NO_WINDOW)
+        silences = []                       # [start, end] relative to the window
+        for line in result.stderr.splitlines():
+            m = re.search(r"silence_start:\s*(-?[\d.]+)", line)
+            if m:
+                silences.append([max(0.0, float(m.group(1))), None])
+            m = re.search(r"silence_end:\s*(-?[\d.]+)", line)
+            if m and silences:
+                silences[-1][1] = float(m.group(1))
+        length = b - a
+        lead, tail = 0.0, length
+        if silences and silences[0][0] <= 0.02:
+            lead = silences[0][1] if silences[0][1] is not None else length
+        if silences and (silences[-1][1] is None or silences[-1][1] >= length - 0.02):
+            tail = silences[-1][0]
+        if tail - lead <= 0.05:
+            return None
+        return (a + max(0.0, lead - pad), a + min(length, tail + pad))
 
     def build_trim_command(self, src, dst, start, end, info, fast=False, has_alpha=False):
         """Cut [start, end] seconds out of src into dst (same format).
@@ -732,13 +807,22 @@ class ConversionEngine:
         return f"KI-Hintergrundentfernung fehlgeschlagen: {msg.get('err', 'unbekannt')}"
 
     def build_command(self, src, dst, target, opts, gain_db, duration=None,
-                      dims=None, has_alpha=False):
+                      dims=None, has_alpha=False, loudness=None, window=None,
+                      src_rate=None):
+        """loudness: second-pass loudnorm filter from measure_loudness();
+        window: (start, end) in seconds to keep (trim + silence removal);
+        src_rate: source sample rate, restored after loudnorm (which resamples)."""
         is_audio = target in AUDIO_FORMATS
         is_image = target in IMAGE_FORMATS
         cmd = [self.ffmpeg, "-hide_banner", "-max_alloc", str(MAX_ALLOC),
                "-y", "-i", str(src)]
 
-        if is_audio and opts["trim"] and duration is not None:
+        if is_audio and window is not None:
+            start, end = window
+            if start > 0:
+                cmd += ["-ss", f"{start:.3f}"]
+            cmd += ["-t", f"{end - start:.3f}"]
+        elif is_audio and opts["trim"] and duration is not None:
             start = max(0.0, opts["trim_start"])
             keep = duration - start - max(0.0, opts["trim_end"])
             if start > 0:
@@ -811,12 +895,25 @@ class ConversionEngine:
                       f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2")
             cmd += ["-vf", vf]
 
-        if opts["normalize"] and gain_db is not None:
-            cmd += ["-af", f"volume={gain_db}dB"]
-        if opts["samplerate"]:
-            cmd += ["-ar", opts["samplerate"]]
-        if opts["channels"]:
-            cmd += ["-ac", opts["channels"]]
+        # video targets can drop their audio (it may be saved separately)
+        no_audio = not is_audio and opts.get("audio_mode", "keep") in ("remove", "split")
+        if no_audio:
+            cmd += ["-an"]
+        else:
+            af = None
+            loud = opts["normalize"] and opts.get("norm_mode", "peak") == "loudness"
+            if loud:
+                af = loudness
+            elif opts["normalize"] and gain_db is not None:
+                af = f"volume={gain_db}dB"
+            if af:
+                cmd += ["-af", af]
+            if opts["samplerate"]:
+                cmd += ["-ar", opts["samplerate"]]
+            elif loud and af and src_rate:
+                cmd += ["-ar", str(src_rate)]   # loudnorm outputs 192 kHz otherwise
+            if opts["channels"]:
+                cmd += ["-ac", opts["channels"]]
 
         if is_audio:
             cmd += ["-vn"]
@@ -830,17 +927,18 @@ class ConversionEngine:
             if target == "webm" and has_alpha:
                 # VP9 alpha is unreliable; VP8 (libvpx) + yuva420p is the standard
                 # transparent-webm path. -auto-alt-ref 0 keeps the alpha plane intact.
-                cmd += ["-c:v", "libvpx", "-pix_fmt", "yuva420p", "-auto-alt-ref", "0",
-                        "-crf", str(opts["crf"]), "-b:v", "2M",
-                        "-c:a", "libopus", "-b:a", opts["bitrate"]]
+                vargs = ["-c:v", "libvpx", "-pix_fmt", "yuva420p", "-auto-alt-ref", "0",
+                         "-crf", str(opts["crf"]), "-b:v", "2M"]
+                aargs = ["-c:a", "libopus", "-b:a", opts["bitrate"]]
             elif target == "webm":
-                cmd += ["-c:v", "libvpx-vp9", "-crf", str(opts["crf"]),
-                        "-b:v", "0", "-row-mt", "1",
-                        "-c:a", "libopus", "-b:a", opts["bitrate"]]
+                vargs = ["-c:v", "libvpx-vp9", "-crf", str(opts["crf"]),
+                         "-b:v", "0", "-row-mt", "1"]
+                aargs = ["-c:a", "libopus", "-b:a", opts["bitrate"]]
             else:  # mp4 / mov (H.264 — no transparency support)
-                cmd += ["-c:v", "libx264", "-crf", str(opts["crf"]),
-                        "-preset", "medium", "-pix_fmt", "yuv420p",
-                        "-c:a", "aac", "-b:a", opts["bitrate"]]
+                vargs = ["-c:v", "libx264", "-crf", str(opts["crf"]),
+                         "-preset", "medium", "-pix_fmt", "yuv420p"]
+                aargs = ["-c:a", "aac", "-b:a", opts["bitrate"]]
+            cmd += vargs + ([] if no_audio else aargs)
 
         cmd.append(str(dst))
         return cmd
@@ -872,8 +970,14 @@ class ConversionEngine:
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst = self._unique_path(dst)  # never overwrite: name, name01, name02, …
 
+            audio_mode = opts.get("audio_mode", "keep") if target in VIDEO_FORMATS else "keep"
+            uses_audio = target not in IMAGE_FORMATS and audio_mode != "remove"
+            norm_loud = opts["normalize"] and opts.get("norm_mode", "peak") == "loudness"
+            probe = (self.probe_media(src)
+                     if uses_audio and (audio_mode == "split" or norm_loud) else None)
+
             gain_db = None
-            if opts["normalize"] and target not in IMAGE_FORMATS:
+            if opts["normalize"] and not norm_loud and uses_audio:
                 self.status(f"Analysiere {i}/{total}", src.name)
                 max_vol = self.detect_max_volume(src)
                 if self.cancel_event.is_set():
@@ -884,20 +988,56 @@ class ConversionEngine:
                     gain_db = round(opts["target_db"] - max_vol, 1)
 
             duration = None
-            if opts["trim"] and target in AUDIO_FORMATS:
+            window = None          # (start, end) to keep, once silence is removed
+            if (opts["trim"] or opts.get("silence")) and target in AUDIO_FORMATS:
                 duration = self.detect_duration(src)
                 if self.cancel_event.is_set():
                     break
                 if duration is None:
-                    self.log(f"   {src.name}: Länge nicht lesbar, Kürzen übersprungen")
-                else:
-                    keep = duration - opts["trim_start"] - opts["trim_end"]
-                    if keep <= 0:
-                        self.log(f"   ÜBERSPRUNGEN {rel}: Kürzen ({opts['trim_start']} s + "
-                                 f"{opts['trim_end']} s) lässt von {duration:.2f} s "
-                                 f"nichts übrig")
+                    self.log(f"   {src.name}: Länge nicht lesbar, Kürzen/Stille übersprungen")
+                elif opts["trim"] and duration - opts["trim_start"] - opts["trim_end"] <= 0:
+                    self.log(f"   ÜBERSPRUNGEN {rel}: Kürzen ({opts['trim_start']} s + "
+                             f"{opts['trim_end']} s) lässt von {duration:.2f} s "
+                             f"nichts übrig")
+                    self.progress(i, total)
+                    continue
+                elif opts.get("silence"):
+                    a = max(0.0, opts["trim_start"]) if opts["trim"] else 0.0
+                    b = duration - max(0.0, opts["trim_end"]) if opts["trim"] else duration
+                    self.status(f"Analysiere {i}/{total}", src.name)
+                    window = self.detect_silence_window(src, (a, b), opts["silence_db"],
+                                                        max(0.0, opts["silence_pad"]))
+                    if self.cancel_event.is_set():
+                        break
+                    if window is None:
+                        self.log(f"   ÜBERSPRUNGEN {rel}: enthält nur Stille "
+                                 f"(unter {opts['silence_db']:g} dB)")
                         self.progress(i, total)
                         continue
+                    front, back = window[0] - a, b - window[1]
+                    sec = lambda v: f"{v:.2f} s".replace(".", ",")
+                    self.log(f"   Stille entfernt: {sec(front)} vorn, {sec(back)} hinten"
+                             if front > 0.005 or back > 0.005
+                             else "   keine Stille am Anfang/Ende gefunden")
+
+            loudness = None
+            if norm_loud and uses_audio:
+                self.status(f"Analysiere {i}/{total}", src.name)
+                span = window or ((max(0.0, opts["trim_start"]),
+                                   duration - max(0.0, opts["trim_end"]))
+                                  if opts["trim"] and duration and target in AUDIO_FORMATS
+                                  else None)
+                measured = self.measure_loudness(src, opts["target_lufs"], opts["target_tp"], span)
+                if self.cancel_event.is_set():
+                    break
+                if measured is None:
+                    self.log(f"   {src.name}: Lautheit nicht messbar (Stille?), "
+                             f"Normalisierung übersprungen")
+                else:
+                    loudness = measured["filter"]
+                    de = lambda v: f"{v:.1f}".replace(".", ",")
+                    self.log(f"   Lautheit {de(measured['input_i'])} LUFS → "
+                             f"{de(opts['target_lufs'])} LUFS")
 
             dims = None
             edge_sum = (opts["img_trim_l"] + opts["img_trim_r"]
@@ -978,7 +1118,8 @@ class ConversionEngine:
             else:
                 self.current_proc = subprocess.Popen(
                     self.build_command(ff_src, ff_dst, ff_target, opts, gain_db,
-                                       duration, dims, has_alpha),
+                                       duration, dims, has_alpha, loudness, window,
+                                       probe and probe["rate"]),
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                     creationflags=NO_WINDOW)
                 _, err = self.current_proc.communicate()
@@ -1002,9 +1143,34 @@ class ConversionEngine:
                     rc, err = 1, "Pillow fehlt — bitte den Installer erneut ausführen"
                 except Exception as e:
                     rc, err = 1, f"WebP-Kodierung fehlgeschlagen: {e}"
+            split_out = None
+            if rc == 0 and audio_mode == "split":
+                if not probe["audio"]:
+                    self.log("   (keine Tonspur — nichts abzutrennen)")
+                else:
+                    # the audio stays as long as the video, so no trim/silence window here
+                    fmt = opts.get("split_format", "mp3")
+                    split_out = self._unique_path(dst.with_suffix(f".{fmt}"))
+                    self.status(f"Ton abtrennen {i}/{total}", src.name)
+                    self.current_proc = subprocess.Popen(
+                        self.build_command(src, split_out, fmt, opts, gain_db,
+                                           loudness=loudness, src_rate=probe["rate"]),
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                        errors="replace", creationflags=NO_WINDOW)
+                    _, aerr = self.current_proc.communicate()
+                    arc = self.current_proc.returncode
+                    self.current_proc = None
+                    if self.cancel_event.is_set():
+                        self.log(f"   gestoppt bei {rel} (der Ton ist eventuell unvollständig)")
+                        break
+                    if arc != 0:
+                        rc, err = arc, "Ton abtrennen: " + self._ffmpeg_error(aerr)
+                        split_out = None
             if rc == 0:
                 ok += 1
                 self.log(f"   ✓ {dst.relative_to(folder)}")
+                if split_out:
+                    self.log(f"   ✓ {split_out.relative_to(folder)}")
             else:
                 self.log(f"   ✗ Fehlgeschlagen: {self._ffmpeg_error(err)}")
             if ai_temp is not None:

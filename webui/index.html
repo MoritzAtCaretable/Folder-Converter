@@ -140,14 +140,33 @@
             <label class="num w150"><span class="cap">Qualität (CRF)</span><span class="val"><input data-k="crf" data-t="int" inputmode="numeric"></span></label>
             <div class="note grow">Kleiner Wert = bessere Qualität, größere Datei. WebM mit Transparenz wird automatisch als VP8 mit Alpha kodiert.</div>
           </div>
+          <div class="rule"></div>
+          <div class="line">
+            <div class="lb grow">Tonspur</div>
+            <div class="seg auto" data-k="audio_mode"><button data-v="keep">Behalten</button><button data-v="remove">Entfernen</button><button data-v="split">Abtrennen</button></div>
+          </div>
+          <div class="note" data-show="audio_mode=remove">Das Video wird ohne Ton gespeichert.</div>
+          <div class="line" data-show="audio_mode=split">
+            <div class="note grow">Das Video wird ohne Ton gespeichert, der Ton als eigene Datei mit gleichem Namen daneben. Die Audio-Einstellungen unten gelten für ihn.</div>
+            <div class="seg s3 fmt3" data-k="split_format"><button data-v="mp3">mp3</button><button data-v="wav">wav</button><button data-v="opus">opus</button></div>
+          </div>
         </div>
 
         <!-- Audio -->
         <div class="sect" id="secAudio">
           <h3>Audio</h3>
           <div class="line">
-            <button class="check grow" data-k="normalize"><span class="box"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"></path></svg></span><span class="lb">Peak-Normalisierung</span></button>
-            <label class="num w140" data-dim="normalize"><span class="cap">Zielpegel</span><span class="val"><input data-k="target_db" data-t="float" inputmode="decimal"><span class="unit">dB</span></span></label>
+            <button class="check grow" data-k="normalize"><span class="box"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"></path></svg></span><span class="lb">Normalisieren</span></button>
+            <div class="seg auto" data-k="norm_mode" data-dim="normalize"><button data-v="peak">Spitzenpegel</button><button data-v="loudness">Lautheit (EBU R128)</button></div>
+          </div>
+          <div class="line" data-dim="normalize" data-show="norm_mode=peak">
+            <div class="note grow">Bringt den lautesten Moment jeder Datei genau auf den Zielpegel.</div>
+            <label class="num w140"><span class="cap">Zielpegel</span><span class="val"><input data-k="target_db" data-t="float" inputmode="decimal"><span class="unit">dB</span></span></label>
+          </div>
+          <div class="line" data-dim="normalize" data-show="norm_mode=loudness">
+            <div class="note grow">Gleich laut empfunden, gemessen nach EBU R128. Üblich: Rundfunk −23, Web und Sprache −16, Streaming −14 LUFS; True Peak begrenzt die Spitzen.</div>
+            <label class="num w120"><span class="cap">Lautheit</span><span class="val"><input data-k="target_lufs" data-t="float" inputmode="decimal"><span class="unit">LUFS</span></span></label>
+            <label class="num w120"><span class="cap">True Peak</span><span class="val"><input data-k="target_tp" data-t="float" inputmode="decimal"><span class="unit">dBTP</span></span></label>
           </div>
           <div class="g-audio">
             <label class="num"><span class="cap">Bitrate</span><span class="val"><input data-k="bitrate" data-t="str" spellcheck="false"></span></label>
@@ -158,11 +177,18 @@
               <option value="Keep">Beibehalten</option><option value="1">1 · Mono</option><option value="2">2 · Stereo</option>
             </select></div>
           </div>
-          <div class="line">
+          <div class="line" data-show="kind=audio">
             <button class="check grow" data-k="trim"><span class="box"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"></path></svg></span><span class="lb">Kürzen</span></button>
             <div class="nums" data-dim="trim">
               <label class="num w108"><span class="cap">Vom Anfang</span><span class="val"><input data-k="trim_start" data-t="float" inputmode="decimal"><span class="unit">s</span></span></label>
               <label class="num w108"><span class="cap">Vom Ende</span><span class="val"><input data-k="trim_end" data-t="float" inputmode="decimal"><span class="unit">s</span></span></label>
+            </div>
+          </div>
+          <div class="line" data-show="kind=audio">
+            <button class="check grow" data-k="silence"><span class="box"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"></path></svg></span><span class="lb">Stille am Anfang/Ende entfernen</span></button>
+            <div class="nums" data-dim="silence">
+              <label class="num w120"><span class="cap">Schwelle</span><span class="val"><input data-k="silence_db" data-t="float" inputmode="decimal"><span class="unit">dB</span></span></label>
+              <label class="num w120"><span class="cap">Rand behalten</span><span class="val"><input data-k="silence_pad" data-t="float" inputmode="decimal"><span class="unit">s</span></span></label>
             </div>
           </div>
         </div>

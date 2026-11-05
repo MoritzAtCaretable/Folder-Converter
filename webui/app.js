@@ -200,10 +200,17 @@ const HEX_RE = /^#?[0-9a-f]{6}$/i;
 function syncForm() {
   const { form, bad } = readForm();
   const t = form.target;
-  $("#secVideo").hidden = !S.formats.video.includes(t);
-  $("#secAudio").hidden = !(S.formats.video.includes(t) || S.formats.audio.includes(t));
-  $("#secImage").hidden = !S.formats.image.includes(t);
+  const kind = S.formats.video.includes(t) ? "video" : S.formats.audio.includes(t) ? "audio" : "image";
+  $("#secVideo").hidden = kind !== "video";
+  // ohne Tonspur gibt es für Video-Ziele nichts einzustellen
+  $("#secAudio").hidden = !(kind === "audio" || (kind === "video" && form.audio_mode !== "remove"));
+  $("#secImage").hidden = kind !== "image";
   for (const d of $$("[data-dim]")) d.classList.toggle("dim", !form[d.dataset.dim]);
+  // data-show="key=wert|wert" (key "kind" = Art des Zielformats)
+  for (const d of $$("[data-show]")) {
+    const [k, vals] = d.dataset.show.split("=");
+    d.hidden = !vals.split("|").includes(k === "kind" ? kind : String(form[k]));
+  }
   $("#panelColor").hidden = form.img_bg_mode !== "color";
   $("#panelAi").hidden = form.img_bg_mode !== "ai";
   $("#trimHint").textContent = form.img_resize

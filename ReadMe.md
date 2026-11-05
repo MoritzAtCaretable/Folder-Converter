@@ -11,8 +11,10 @@ Läuft auf **macOS** und **Windows**.
 ## Was das Programm kann
 
 - **Umwandeln in Stapeln**: einen Ordner auswählen, Zielformat wählen, fertig.
-  - Video → `webm`, `mov`, `mp4` (transparente Quellen bleiben in `webm` transparent)
-  - Audio → `mp3`, `opus`, `wav` (inkl. Peak-Normalisierung und Trimmen)
+  - Video → `webm`, `mov`, `mp4` (transparente Quellen bleiben in `webm` transparent);
+    Tonspur behalten, entfernen oder als eigene Datei (`mp3`/`wav`/`opus`) abtrennen
+  - Audio → `mp3`, `opus`, `wav` — normalisieren nach Spitzenpegel oder Lautheit
+    (EBU R128, z. B. −16 LUFS), Stille am Anfang/Ende entfernen, Kürzen
   - Bilder → `png`, `jpg`, `webp` (Skalieren, Zuschneiden, Qualität)
 - **Hintergrund entfernen** (nur Bilder, für `png`/`webp`):
   - **Color-Key** – entfernt eine bestimmte Farbe (Pipette „From image" holt sie direkt aus dem Bild)
@@ -123,6 +125,21 @@ automatisch der Fall (auch bei ZIP-Download).
 
 Die Griffe unter Dateiliste und Protokoll ändern per Ziehen die Höhe, ein Doppelklick setzt
 sie zurück.
+
+**Audio-Optionen im Detail**
+
+- **Normalisieren → Spitzenpegel** bringt den lautesten Moment auf den Zielpegel (z. B. 0 dB).
+- **Normalisieren → Lautheit (EBU R128)** misst die empfundene Lautheit und bringt jede Datei
+  genau auf den Zielwert (Rundfunk −23, Web/Sprache −16, Streaming −14 LUFS); **True Peak**
+  begrenzt dabei die Spitzen. Die Abtastrate bleibt erhalten.
+- **Stille am Anfang/Ende entfernen** schneidet alles unter der **Schwelle** (Standard −50 dB)
+  vorn und hinten weg; **Rand behalten** lässt ein kleines Stück Stille stehen, damit der Ton
+  nicht abrupt beginnt. Pausen mitten in der Datei bleiben erhalten. Funktioniert zusammen
+  mit „Kürzen“ (erst kürzen, dann Stille entfernen).
+
+**Tonspur bei Videos**: *Entfernen* speichert das Video ohne Ton. *Abtrennen* speichert das
+Video ohne Ton und den Ton als eigene Datei mit gleichem Namen daneben (z. B. `clip.webm` +
+`clip.mp3`); Normalisieren, Bitrate, Samplerate und Kanäle gelten für diese Tondatei.
 
 ### Trimmen
 
