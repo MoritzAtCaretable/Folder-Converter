@@ -37,10 +37,10 @@
       <!-- Quellordner -->
       <div class="card">
         <h2>Quellordner</h2>
-        <div class="hint">Ordner ins Fenster ziehen — Unterordner werden mitgelesen</div>
+        <div class="hint">Ordner oder einzelne Dateien ins Fenster ziehen — Unterordner werden mitgelesen</div>
         <div class="dropzone" id="folderEmpty">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="var(--tx2)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v10M7.5 9.5 12 14l4.5-4.5M4 16v2.4A1.6 1.6 0 0 0 5.6 20h12.8a1.6 1.6 0 0 0 1.6-1.6V16"></path></svg>
-          <div class="t">Ordner hierher ziehen — oder</div>
+          <div class="t">Ordner oder Dateien hierher ziehen — oder</div>
           <button class="btn turq pick" id="btnPick">Ordner wählen</button>
         </div>
         <div class="folderrow" id="folderLoaded" hidden>
@@ -52,6 +52,9 @@
           <button class="btn turq tall" id="btnBrowse">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A2 2 0 0 1 5 5.5h3.6l1.8 2.2H19a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"></path><path d="M12 10.5v6M9 13.5l3-3 3 3"></path></svg>
             Durchsuchen…
+          </button>
+          <button class="btn quiet square" id="btnClearFiles" hidden title="Dateiliste leeren" aria-label="Dateiliste leeren">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"></path></svg>
           </button>
         </div>
       </div>
@@ -84,6 +87,23 @@
           <div class="count" id="countText"></div>
         </div>
 
+        <div class="listtools" id="listtools" hidden>
+          <label class="search">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="var(--tx2)" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"></circle><path d="m15.5 15.5 5 5"></path></svg>
+            <input id="search" type="search" placeholder="Dateien suchen …" spellcheck="false" autocomplete="off" aria-label="Dateien suchen">
+          </label>
+          <div class="sfield sort" data-select-field><select id="sort" aria-label="Sortieren" data-caption="Sortieren">
+            <option value="path">Ordner und Name</option>
+            <option value="name">Name A–Z</option>
+            <option value="name_desc">Name Z–A</option>
+            <option value="size_desc">Größte zuerst</option>
+            <option value="size">Kleinste zuerst</option>
+            <option value="mtime_desc">Neueste zuerst</option>
+            <option value="mtime">Älteste zuerst</option>
+            <option value="ext">Format</option>
+          </select></div>
+        </div>
+
         <div class="filesbar" id="filesbar" hidden>
           <div class="pills" id="pills"></div>
           <button class="btn quiet sm" id="btnTrim" disabled title="Ausgewählte Videos und Audios auf die gewünschte Länge zuschneiden">
@@ -97,7 +117,7 @@
             <div class="cell-box" id="toggleAll" title="Alle auswählen">
               <div class="box" id="allBox"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"></path></svg><i class="part"></i></div>
             </div>
-            <div>Datei</div><div>Format</div>
+            <div>Datei</div><div class="sz">Größe</div><div>Format</div>
           </div>
           <div class="tbody ct-scroll" id="tbody"></div>
         </div>
@@ -282,6 +302,10 @@
           <h2>Protokoll</h2>
           <div class="hint">Live-Ausgabe der Konvertierung</div>
         </div>
+        <button class="btn quiet sm" id="btnOpenOut" disabled title="Noch kein Lauf in dieser Sitzung">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A2 2 0 0 1 5 5.5h3.6l1.8 2.2H19a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"></path><path d="M10 11.5h6.5M14 9l2.5 2.5L14 14"></path></svg>
+          Ausgabeordner öffnen
+        </button>
         <button class="btn quiet sm" id="btnClearLog">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M9.4 2.6h5.2l1 2h4.6v2.2H3.8V4.6h4.6l1-2ZM5.6 9h12.8l-1.1 12.4H6.7L5.6 9Z"></path></svg>
           Log leeren
@@ -335,6 +359,13 @@
         <div class="pct" id="pct">0%</div>
       </div>
     </div>
+    <div class="sfield workers" data-select-field><select id="parallel" aria-label="Dateien gleichzeitig" data-caption="Gleichzeitig">
+      <option value="auto">Automatisch</option>
+      <option value="1">1 · nacheinander</option>
+      <option value="2">2 Dateien</option>
+      <option value="3">3 Dateien</option>
+      <option value="4">4 Dateien</option>
+    </select></div>
     <button class="start" id="btnStart" disabled>
       <svg id="startIcon" viewBox="0 0 29.195 33.368" width="16" height="18" fill="currentColor"><path d="M27.658 13.99 4.718.428A3.111 3.111 0 0 0 0 3.12v27.117a3.125 3.125 0 0 0 4.718 2.692l22.94-13.555a3.125 3.125 0 0 0 0-5.384"></path></svg>
       <span id="startLabel">Konvertierung starten</span>
@@ -349,7 +380,7 @@
 <div class="dropov" id="dropOverlay" hidden>
   <div class="dropcard">
     <svg viewBox="0 0 24 24" width="56" height="56" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v11M7 9.5l5 5 5-5M3.5 15.5v3A2 2 0 0 0 5.5 20.5h13a2 2 0 0 0 2-2v-3"></path></svg>
-    <div class="dt">Ordner hier ablegen</div>
+    <div class="dt">Ordner oder Dateien hier ablegen</div>
     <div class="ds">Videos, Audios und Bilder werden automatisch erkannt</div>
   </div>
 </div>

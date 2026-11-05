@@ -51,8 +51,10 @@ class Api:
         self._log_queue: "queue.Queue[str]" = queue.Queue()
         self._engine = core.ConversionEngine(log=self._log, status=self._set_status,
                                              progress=self._set_progress)
-        self._folder: Path | None = None
+        self._folder: Path | None = None       # Ordner bzw. gemeinsamer Basisordner
         self._files: dict[str, Path] = {}      # relativer Pfad -> Datei, sortiert
+        self._loose = False                    # True: einzeln abgelegte Dateien
+        self._cfg = core.load_config()         # Parallel-Einstellung, letzter Ausgabeordner
         self._presets = core.load_presets()
         self._running = False
         self._status = {"title": "", "text": ""}
@@ -77,8 +79,7 @@ class Api:
     def _on_drop(self, event) -> None:
         files = (event.get("dataTransfer") or {}).get("files") or []
         paths = [f.get("pywebviewFullPath") for f in files if f.get("pywebviewFullPath")]
-        folder = next((p for p in paths if os.path.isdir(p)), None)
-        self._window.evaluate_js(f"window.onFolderDrop({json.dumps(folder)})")
+        self._window.evaluate_js(f"window.onPathsDrop({json.dumps(paths)})")
 
     def _shutdown(self) -> None:
         """Beim Schließen: laufenden Stapel stoppen, KI-Prozess beenden."""
@@ -106,6 +107,9 @@ class Api:
                         "image": core.IMAGE_FORMATS},
             "presets": self._preset_list(),
             "running": self._running,
+            "parallel": str(self._cfg.get("parallel", "auto")),
+            "auto_workers": self._auto_workers(set()),
+            "last_output": self._last_output(),
         }
 
     # -------------------------------------------------------------- Ordner
@@ -133,29 +137,94 @@ class Api:
         folder = Path(path)
         if not folder.is_dir():
             raise ValueError("Das war kein Ordner — bitte einen Ordner ablegen.")
+        files = self._scan(folder)
+        self._set_files(folder, files, loose=False)
+        found = (f"{len(files)} Mediendatei(en) gefunden." if files
+                 else "keine Mediendateien gefunden.")
+        self._log(f"Ordner geladen: {folder.name} — {found}")
+        return self._listing()
+
+    @staticmethod
+    def _scan(folder: Path) -> list:
+        """Alle Mediendateien unter folder, ohne frühere Ausgabeordner."""
         files = []
         for root, dirs, fs in os.walk(folder):
             dirs[:] = [d for d in dirs if not d.endswith(core.OUTPUT_SUFFIX)]
             for f in fs:
                 if Path(f).suffix.lower().lstrip(".") in core.MEDIA_EXTS:
                     files.append(Path(root) / f)
-        files.sort(key=lambda p: str(p).lower())
+        return files
+
+    def _set_files(self, folder: Path, files: list, loose: bool) -> None:
+        files = sorted(files, key=lambda p: str(p).lower())
         with self._lock:
             self._folder = folder
             self._files = {str(p.relative_to(folder)): p for p in files}
+            self._loose = loose
             self._probes.clear()
             self._proxies.clear()
-        found = (f"{len(files)} Mediendatei(en) gefunden." if files
-                 else "keine Mediendateien gefunden.")
-        self._log(f"Ordner geladen: {folder.name} — {found}")
-        return {"folder": {"name": folder.name, "path": str(folder)},
+
+    def _listing(self) -> dict:
+        folder = self._folder
+        name = folder.name if not self._loose else (
+            next(iter(self._files.values())).name if len(self._files) == 1
+            else f"{len(self._files)} Dateien")
+        return {"folder": {"name": name, "path": str(folder), "loose": self._loose},
                 "files": [self._file_info(rel, p) for rel, p in self._files.items()]}
+
+    @_guard
+    def load_paths(self, paths: list, add: bool = False) -> dict:
+        """Aufs Fenster gezogene Dateien und/oder Ordner laden. Ein einzelner Ordner
+        wird wie bisher als Ordner geladen; sonst entsteht eine Dateiliste mit dem
+        gemeinsamen Elternordner als Basis (dort landet „<Format> - converted“).
+        add=True ergänzt eine schon geladene Dateiliste."""
+        if self._running:
+            raise ValueError("Während der Konvertierung kann nichts anderes geladen werden.")
+        items = [Path(p) for p in (paths or []) if p]
+        dirs = [p for p in items if p.is_dir()]
+        singles = [p for p in items if p.is_file()]
+        if len(dirs) == 1 and not singles:
+            return self._load_folder(str(dirs[0]))
+        media = [p for p in singles if p.suffix.lower().lstrip(".") in core.MEDIA_EXTS]
+        ignored = len(singles) - len(media)
+        for d in dirs:
+            media += self._scan(d)
+        before = len(self._files) if add and self._loose else 0
+        if add and self._loose:
+            media = list(self._files.values()) + media
+        unique = list({str(p.resolve()): p for p in media}.values())
+        if not unique:
+            raise ValueError("Keine Video-, Audio- oder Bilddateien dabei.")
+        try:
+            base = Path(os.path.commonpath([str(p.parent) for p in unique]))
+        except ValueError:
+            raise ValueError("Die Dateien liegen auf verschiedenen Laufwerken — bitte nur "
+                             "Dateien von einem Laufwerk ablegen.")
+        self._set_files(base, unique, loose=True)
+        added = len(unique) - before
+        note = f" ({ignored} ignoriert — keine Mediendatei)" if ignored else ""
+        self._log((f"{added} Datei(en) hinzugefügt" if before else f"{added} Datei(en) geladen")
+                  + f" — Ausgabe unter {base}{note}")
+        return {**self._listing(), "added": added if before else 0}
+
+    @_guard
+    def clear_files(self) -> dict:
+        if self._running:
+            raise ValueError("Bitte warten, bis der Lauf beendet ist.")
+        with self._lock:
+            self._folder, self._files, self._loose = None, {}, False
+        return {}
 
     @staticmethod
     def _file_info(rel: str, path: Path) -> dict:
         ext = path.suffix.lower().lstrip(".")
+        try:
+            st = path.stat()
+            size, mtime = st.st_size, st.st_mtime
+        except OSError:
+            size, mtime = 0, 0
         return {"rel": rel, "dir": rel[:len(rel) - len(path.name)], "name": path.name,
-                "ext": ext, "kind": core.media_kind(ext)}
+                "ext": ext, "kind": core.media_kind(ext), "size": size, "mtime": mtime}
 
     def _file(self, rel: str) -> Path:
         path = self._files.get(rel)
@@ -168,17 +237,58 @@ class Api:
         """Doppelklick: Datei in der Standard-App öffnen."""
         path = self._file(rel)
         try:
-            if sys.platform == "darwin":
-                subprocess.Popen(["open", str(path)])
-            elif os.name == "nt":
-                os.startfile(str(path))  # noqa
-            else:
-                subprocess.Popen(["xdg-open", str(path)])
+            self._reveal(path)
         except Exception as e:
             self._log(f"{path.name} konnte nicht geöffnet werden: {e}")
             raise
         self._log(f"Geöffnet: {path.name}")
         return {}
+
+    @staticmethod
+    def _reveal(path: Path) -> None:
+        """Datei in der Standard-App bzw. Ordner im Finder/Explorer öffnen."""
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", str(path)])
+        elif os.name == "nt":
+            os.startfile(str(path))  # noqa
+        else:
+            subprocess.Popen(["xdg-open", str(path)])
+
+    def _last_output(self) -> str | None:
+        last = self._cfg.get("last_output")
+        return last if last and Path(last).is_dir() else None
+
+    @_guard
+    def open_output(self) -> dict:
+        """Ausgabeordner des letzten Laufs öffnen."""
+        last = self._last_output()
+        if not last:
+            raise ValueError("Der Ausgabeordner des letzten Laufs existiert nicht (mehr).")
+        self._reveal(Path(last))
+        return {"path": last}
+
+    # -------------------------------------------------- Mehrere gleichzeitig
+
+    @staticmethod
+    def _auto_workers(kinds: set) -> int:
+        # Video-Encoder nutzen schon mehrere Kerne — zwei gleichzeitig reichen.
+        if "video" in kinds:
+            return 2
+        return min(4, max(2, (os.cpu_count() or 2) // 2))
+
+    def _workers_for(self, kinds: set, count: int) -> int:
+        setting = str(self._cfg.get("parallel", "auto"))
+        n = int(setting) if setting.isdigit() else self._auto_workers(kinds)
+        return max(1, min(n, count))
+
+    @_guard
+    def set_parallel(self, value: str) -> dict:
+        value = str(value)
+        if value not in ("auto", "1", "2", "3", "4"):
+            raise ValueError("Unbekannte Einstellung.")
+        self._cfg["parallel"] = value
+        core.save_config(self._cfg)
+        return {"parallel": value}
 
     # ------------------------------------------------------------- Presets
 
@@ -341,9 +451,11 @@ class Api:
         if not planned:
             raise ValueError("Keine Datei zum Trimmen ausgewählt.")
         mode = "ohne Neukodierung" if fast else "genau, neu kodiert"
+        kinds = {core.media_kind(p.suffix) for p, _, _ in planned} - ({"video"} if fast else set())
+        workers = self._workers_for(kinds, len(planned))
         return self._launch("trim", [p for p, _, _ in planned], "Trimme",
-                            f"Trimme {len(planned)} Datei(en) ({mode}) …",
-                            lambda: self._engine.trim(folder, planned, bool(fast)))
+                            f"Trimme {len(planned)} Datei(en) ({mode}) …", workers,
+                            lambda: self._engine.trim(folder, planned, bool(fast), workers))
 
     # ---------------------------------------------------------------- Lauf
 
@@ -363,11 +475,12 @@ class Api:
                                  "für alle).")
             folder, target = self._folder, form["target"]
             opts = core.conversion_opts(form)
+            workers = self._workers_for({core.media_kind(target)}, len(files))
             return self._launch("convert", files, "Konvertiere",
-                                f"Konvertiere {len(files)} Datei(en) nach {target} …",
-                                lambda: self._engine.run(folder, files, target, opts))
+                                f"Konvertiere {len(files)} Datei(en) nach {target} …", workers,
+                                lambda: self._engine.run(folder, files, target, opts, workers))
 
-    def _launch(self, kind, files, verb, header, run) -> dict:
+    def _launch(self, kind, files, verb, header, workers, run) -> dict:
         """Startet einen Lauf (Konvertieren oder Trimmen) im Hintergrund."""
         with self._lock:
             if self._running:
@@ -379,7 +492,7 @@ class Api:
             self._progress = {"done": 0, "total": len(files)}
             self._outcome = {"id": job, "kind": kind, "state": "running"}
         self._log("─" * 40)
-        self._log(header)
+        self._log(header + (f" ({workers} gleichzeitig)" if workers > 1 else ""))
         threading.Thread(target=self._worker, args=(job, kind, len(files), run),
                          daemon=True).start()
         return {"job": job, "total": len(files)}
@@ -389,6 +502,10 @@ class Api:
         try:
             result = run()
             outcome.update(result, state="cancelled" if result["cancelled"] else "done")
+            if Path(result["out_root"]).is_dir():
+                self._cfg["last_output"] = result["out_root"]
+                core.save_config(self._cfg)
+            outcome["last_output"] = self._last_output()
         except FileNotFoundError as e:
             outcome["error"] = str(e)
             self._log(f"✗ Fehler: {e} — ist FFmpeg installiert?")
@@ -397,7 +514,6 @@ class Api:
             self._log(f"✗ Fehler: {e}")
         finally:
             self._engine.cancel_event.clear()
-            self._engine.current_proc = None
             with self._lock:
                 self._running = False
                 self._outcome = outcome

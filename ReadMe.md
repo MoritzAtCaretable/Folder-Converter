@@ -2,7 +2,7 @@
 
 Ein kleines Desktop-Programm zum **stapelweisen Umwandeln von Medien** (Video, Audio, Bilder)
 per FFMPEG — mit ein paar praktischen Extras: Hintergrund entfernen (einfarbig **oder** per KI),
-KI-Upscaling, Drag-&-Drop eines ganzen Ordners, Presets und einem Update-Knopf.
+KI-Upscaling, Drag-&-Drop von Ordnern und Dateien, Presets und einem Update-Knopf.
 
 Läuft auf **macOS** und **Windows**.
 
@@ -22,7 +22,9 @@ Läuft auf **macOS** und **Windows**.
 - **Upscaling** (nur Bilder) per **Real-ESRGAN** – 2×/3×/4×, Modus für Fotos oder Illustrationen
 - **Trimmen** (Video und Audio) mit Vorschau: Videobild, Filmstreifen und Wellenform; zuschneiden
   per Griffen oder Zeitfeldern, einzeln oder alle auf einmal
-- **Drag-&-Drop**: Ordner irgendwo aufs Fenster ziehen
+- **Drag-&-Drop**: einen Ordner oder einzelne Dateien irgendwo aufs Fenster ziehen
+- **Mehrere Dateien gleichzeitig** — schneller bei großen Stapeln (einstellbar unten rechts)
+- **Suche und Sortierung** in der Dateiliste, **„Ausgabeordner öffnen“** im Protokoll
 - **Presets** für wiederkehrende Einstellungen
 - **Doppelklick** auf eine Datei in der Liste öffnet sie in der Standard-App (Vorschau/QuickTime/VLC)
 - **Update suchen**-Knopf: holt die neueste Version und startet neu
@@ -114,14 +116,25 @@ automatisch der Fall (auch bei ZIP-Download).
 ## Kurzanleitung zur Bedienung
 
 1. **Ordner wählen** — auf das Fenster ziehen oder „Ordner wählen“ / „Durchsuchen…“.
+   Statt eines Ordners gehen auch **einzelne Dateien** (oder mehrere Ordner): Sie bilden eine
+   Liste, sind gleich ausgewählt, und weitere abgelegte Dateien kommen hinzu (✕ leert die
+   Liste). Die Ausgabe landet im gemeinsamen Elternordner der Dateien.
 2. **Zielformat** unter „Konvertieren nach“ auswählen. Je nach Format erscheinen passende
    Optionen (Video, Audio, Bild).
 3. Dateien in der Liste **anhaken**: Klick schaltet um, Shift-Klick hakt einen Bereich an,
    Ziehen über mehrere Zeilen hakt alle an (am Rand scrollt die Liste mit). Das Kästchen in
-   der Kopfzeile wählt alle; die Filter darüber zeigen nur ein Format.
+   der Kopfzeile wählt alle; die Filter darüber zeigen nur ein Format. Das **Suchfeld**
+   (⌘F) filtert nach Name und Ordner, **Sortieren** ordnet nach Name, Größe, Datum oder
+   Format.
 4. **Konvertierung starten** unten rechts (■ daneben bricht nach Rückfrage ab). Das Ergebnis
    landet in einem Unterordner `<Format> - converted` — vorhandene Dateien werden nie
-   überschrieben.
+   überschrieben. **Ausgabeordner öffnen** im Protokoll zeigt das Ergebnis des letzten Laufs
+   im Finder (auch nach einem Neustart).
+
+**Gleichzeitig** (unten rechts) legt fest, wie viele Dateien parallel verarbeitet werden.
+„Automatisch“ nimmt bei Videos 2 (die Video-Encoder nutzen schon mehrere Kerne), sonst bis zu 4.
+KI-Freistellung und Upscaling laufen trotzdem nacheinander, weil sie die KI-Engine bzw. die
+Grafikkarte voll auslasten. Das gilt auch fürs Trimmen.
 
 Die Griffe unter Dateiliste und Protokoll ändern per Ziehen die Höhe, ein Doppelklick setzt
 sie zurück.

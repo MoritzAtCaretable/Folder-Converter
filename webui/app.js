@@ -14,7 +14,9 @@ const S = {
   folder: null,        // {name, path}
   files: [],           // [{rel, dir, name, ext, kind}]
   filter: "Alle",
-  shown: [],           // Dateien nach Filter
+  query: "",           // Suchtext
+  sort: "path",
+  shown: [],           // Dateien nach Filter, Suche und Sortierung
   sel: new Set(),      // ausgewählte rel-Pfade
   anchor: -1,          // Index in S.shown für Shift-Klick
   drag: null,          // Auswahl per Ziehen über die Liste
@@ -311,13 +313,21 @@ function applyFolder(r) {
   closeTrim();
   S.folder = r.folder;
   S.files = r.files || [];
-  S.filter = "Alle"; S.sel.clear(); S.anchor = -1;
+  S.anchor = -1;
+  if (!r.added) {      // neu geladen; beim Hinzufügen bleiben Filter und Suche
+    S.filter = "Alle"; S.query = ""; $("#search").value = "";
+  }
+  // Einzeln abgelegte Dateien sind gleich ausgewählt, ein Ordner startet ohne Auswahl.
+  S.sel = new Set(r.folder.loose ? S.files.map(f => f.rel) : []);
   S.phase = "idle"; S.outcome = null;
   $("#folderEmpty").hidden = true;
   $("#folderLoaded").hidden = false;
   $("#folderName").textContent = r.folder.name;
-  $("#folderPath").textContent = r.folder.path;
-  $("#folderPath").title = r.folder.path;
+  $("#folderPath").textContent = r.folder.loose ? `aus ${r.folder.path}` : r.folder.path;
+  $("#folderPath").title = r.folder.loose
+    ? `Einzeln abgelegte Dateien — die Ausgabe landet unter ${r.folder.path}` : r.folder.path;
+  $("#btnClearFiles").hidden = !r.folder.loose;
+  if (r.added) toast(`${r.added} Datei(en) hinzugefügt.`, "ok");
   $("#barFill").style.width = "0%"; $("#pct").textContent = "0%";
   renderFiles();
 }
@@ -333,13 +343,24 @@ async function loadFolder(path) {
   if (r) applyFolder(r);
 }
 
-/* Wird vom Backend aufgerufen, wenn etwas aufs Fenster gezogen wurde. */
-window.onFolderDrop = (path) => {
+/* Wird vom Backend aufgerufen, wenn etwas aufs Fenster gezogen wurde: ein Ordner
+   lädt den Ordner, Dateien ergeben eine Dateiliste (weitere kommen hinzu). */
+window.onPathsDrop = async (paths) => {
   hideDrop();
-  if (!path) { notice("Das war kein Ordner — bitte einen Ordner ablegen."); return; }
-  if (S.running) { toast("Während der Konvertierung kann kein anderer Ordner geladen werden.", "err"); return; }
-  loadFolder(path);
+  if (!paths || !paths.length) { notice("Bitte Ordner oder Dateien aus dem Finder ablegen."); return; }
+  if (S.running) { toast("Während der Konvertierung kann nichts anderes geladen werden.", "err"); return; }
+  const r = await api("load_paths", paths, !!S.folder?.loose);
+  if (r) applyFolder(r);
 };
+
+async function clearFiles() {
+  if (S.running || !(await api("clear_files"))) return;
+  closeTrim();
+  S.folder = null; S.files = []; S.sel.clear(); S.anchor = -1; S.phase = "idle"; S.outcome = null;
+  $("#folderEmpty").hidden = false;
+  $("#folderLoaded").hidden = true;
+  renderFiles();
+}
 
 let dropTimer = null;
 function showDrop() {
@@ -369,29 +390,72 @@ function initDrop() {
 function renderFiles() {
   const counts = {};
   for (const f of S.files) counts["." + f.ext] = (counts["." + f.ext] || 0) + 1;
-  S.shown = S.filter === "Alle" ? S.files.slice() : S.files.filter(f => "." + f.ext === S.filter);
-
   $("#filesbar").hidden = !S.files.length;
+  $("#listtools").hidden = !S.files.length;
+  const query = norm(S.query.trim());
+  S.shown = (S.filter === "Alle" ? S.files.slice() : S.files.filter(f => "." + f.ext === S.filter))
+    .filter(f => !query || norm(f.rel).includes(query));
+  sortFiles(S.shown);
+  S.anchor = -1;
   $("#pills").innerHTML = S.files.length
     ? ["Alle", ...Object.keys(counts).sort()].map(x =>
         `<button class="pill${x === S.filter ? " on" : ""}" data-filter="${esc(x)}">${esc(x)}<span>${x === "Alle" ? S.files.length : counts[x]}</span></button>`).join("")
     : "";
 
   const body = $("#tbody");
-  if (!S.folder || !S.files.length) {
+  if (S.files.length && !S.shown.length) {
+    body.innerHTML = `<div class="tempty"><div class="t1">Keine Treffer</div><div class="t2">Keine Datei passt zu „${esc(S.query.trim())}“${S.filter !== "Alle" ? ` im Filter ${esc(S.filter)}` : ""}.</div></div>`;
+  } else if (!S.folder || !S.files.length) {
     body.innerHTML = S.folder
       ? `<div class="tempty"><div class="t1">Keine Mediendateien gefunden</div><div class="t2">In diesem Ordner und seinen Unterordnern liegen keine Videos, Audios oder Bilder.</div></div>`
-      : `<div class="tempty"><div class="t1">Noch kein Ordner geladen</div><div class="t2">Ordner ins Fenster ziehen oder über „Ordner wählen“ öffnen. Gefunden werden Videos, Audios und Bilder.</div></div>`;
+      : `<div class="tempty"><div class="t1">Noch kein Ordner geladen</div><div class="t2">Ordner oder einzelne Dateien ins Fenster ziehen oder über „Ordner wählen“ öffnen. Gefunden werden Videos, Audios und Bilder.</div></div>`;
   } else {
     body.innerHTML = S.shown.map((f, i) => `<div class="grid trow${S.sel.has(f.rel) ? " on" : ""}" data-i="${i}">
       <div class="cb"><div class="box">${CHECK_SVG}</div></div>
-      <div class="nm" title="${esc(f.rel)}"><span>${esc(f.dir)}</span>${esc(f.name)}</div>
+      <div class="nm" title="${esc(f.rel)} · geändert ${fmtDate(f.mtime)}"><span>${mark(f.dir, query)}</span>${mark(f.name, query)}</div>
+      <div class="sz">${fmtSize(f.size)}</div>
       <div class="fmt">${KIND_SVG[f.kind] || ""}.${esc(f.ext)}</div>
     </div>`).join("");
   }
   body.scrollTop = 0;
   updateSel();
 }
+
+/* Vergleichbar machen: Kleinschreibung und gleiche Umlaut-Kodierung
+   (macOS liefert Dateinamen zerlegt, getippt wird zusammengesetzt). */
+const norm = (s) => String(s).normalize("NFC").toLocaleLowerCase("de");
+
+function mark(text, query) {
+  if (!query) return esc(text);
+  const t = String(text).normalize("NFC"), i = norm(t).indexOf(query);
+  if (i < 0) return esc(t);
+  return esc(t.slice(0, i)) + "<mark>" + esc(t.slice(i, i + query.length)) + "</mark>" + mark(t.slice(i + query.length), query);
+}
+
+const collator = new Intl.Collator("de", { numeric: true, sensitivity: "base" });
+function sortFiles(list) {
+  const by = {
+    path: (a, b) => collator.compare(a.rel, b.rel),
+    name: (a, b) => collator.compare(a.name, b.name) || collator.compare(a.rel, b.rel),
+    name_desc: (a, b) => collator.compare(b.name, a.name) || collator.compare(a.rel, b.rel),
+    size: (a, b) => a.size - b.size,
+    size_desc: (a, b) => b.size - a.size,
+    mtime: (a, b) => a.mtime - b.mtime,
+    mtime_desc: (a, b) => b.mtime - a.mtime,
+    ext: (a, b) => collator.compare(a.ext, b.ext) || collator.compare(a.rel, b.rel),
+  }[S.sort] || null;
+  if (by) list.sort(by);
+}
+
+function fmtSize(bytes) {
+  if (!bytes) return "–";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let v = bytes, u = 0;
+  while (v >= 1024 && u < units.length - 1) { v /= 1024; u++; }
+  return (u === 0 || v >= 100 ? Math.round(v) : v.toFixed(1)).toString().replace(".", ",") + " " + units[u];
+}
+
+const fmtDate = (ts) => ts ? new Date(ts * 1000).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" }) : "–";
 
 function paintRow(i) {
   const row = $("#tbody").children[i];
@@ -488,6 +552,15 @@ function initList() {
     if (!S.shown.length) return;
     selectAll(selectedShown().length !== S.shown.length);
   };
+  let searchTimer = null;
+  $("#search").addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { S.query = $("#search").value; renderFiles(); }, 120);
+  });
+  $("#search").addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && $("#search").value) { e.stopPropagation(); $("#search").value = ""; S.query = ""; renderFiles(); }
+  });
+  $("#sort").onchange = () => { S.sort = $("#sort").value; renderFiles(); };
   $("#pills").onclick = (e) => {
     const b = e.target.closest(".pill");
     if (!b) return;
@@ -498,6 +571,9 @@ function initList() {
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName);
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a" && !typing && !closeSheet && !T.open && S.shown.length) {
       e.preventDefault(); selectAll(true);
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f" && !closeSheet && !T.open && S.files.length) {
+      e.preventDefault(); $("#search").focus(); $("#search").select();
     }
   });
 }
@@ -594,16 +670,23 @@ async function askStop() {
 function setRunning(on) {
   S.running = on;
   $("#btnStop").disabled = !on;
-  for (const id of ["btnUpdate", "btnPick", "btnBrowse"]) $("#" + id).disabled = on || (id === "btnUpdate" && S.updating);
+  for (const id of ["btnUpdate", "btnPick", "btnBrowse", "btnClearFiles"]) $("#" + id).disabled = on || (id === "btnUpdate" && S.updating);
+  $("#parallel").disabled = on;
   if (on) { S.phase = "idle"; $("#barFill").style.width = "0%"; $("#pct").textContent = "0%"; }
   document.body.classList.toggle("busy", on);
   updateTrimButton();
   updateFooter();
 }
 
+function setLastOutput(path) {
+  $("#btnOpenOut").disabled = !path;
+  $("#btnOpenOut").title = path ? `Öffnet ${path}` : "Noch kein Ausgabeordner vorhanden";
+}
+
 function finish(o) {
   setRunning(false);
   S.outcome = o;
+  if (o.last_output !== undefined) setLastOutput(o.last_output);
   S.phase = o.state === "running" ? "idle" : o.state;
   if ($("#modal").dataset.tag === "stop") $(".sheet")?.dismiss();   // Lauf ist schon vorbei
   if (o.kind === "trim") trimResults(o);
@@ -831,6 +914,18 @@ async function boot() {
   $("#btnBrowse").onclick = chooseFolder;
   $("#btnUpdate").onclick = checkUpdate;
   $("#btnClearLog").onclick = () => { $("#log").innerHTML = ""; };
+  $("#btnOpenOut").onclick = () => api("open_output");
+  $("#btnClearFiles").onclick = clearFiles;
+  setLastOutput(st.last_output);
+  const par = $("#parallel");
+  par.options[0].textContent = `Automatisch (bis ${st.auto_workers})`;
+  par.value = st.parallel || "auto";
+  par.onchange = async () => {
+    const r = await api("set_parallel", par.value);
+    if (!r) par.value = st.parallel;
+    else st.parallel = r.parallel;
+  };
+  CtSelects.sync();
   $("#btnStart").onclick = () => (T.open ? trimAll() : start());
   $("#btnStop").onclick = askStop;
 

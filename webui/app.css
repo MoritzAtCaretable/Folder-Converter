@@ -91,6 +91,7 @@ button{font:inherit;color:inherit}
 .card .hint{font-size:15px;color:var(--tx2);margin-top:2px;text-wrap:pretty}
 .cardhead{display:flex;align-items:flex-start;gap:16px}
 .cardhead.end{align-items:flex-end;gap:14px}
+.cardhead.end .btn{flex:none}
 .cardhead .t{flex:1;min-width:0}
 .row-top{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:20px;align-items:stretch}
 .row-main{display:grid;grid-template-columns:minmax(0,1fr) 600px;gap:20px;align-items:start}
@@ -130,7 +131,7 @@ button{font:inherit;color:inherit}
 .pill[disabled]{opacity:.45;pointer-events:none}
 
 .tablebox{margin-top:14px;border-radius:12px;background:var(--inset);overflow:hidden}
-.grid{display:grid;grid-template-columns:52px minmax(0,1fr) 110px;align-items:center;padding:0 8px}
+.grid{display:grid;grid-template-columns:52px minmax(0,1fr) 92px 110px;align-items:center;padding:0 8px}
 .thead{height:42px;font-family:var(--ct_font_medium);font-size:13px;color:var(--tx2);border-bottom:1px solid #DDE5EA}
 .cell-box{display:flex;justify-content:center;cursor:pointer}
 .tbody{height:var(--files-h);overflow:auto;background:var(--card);position:relative}
@@ -367,3 +368,20 @@ button{font:inherit;color:inherit}
   .cliphead .t{flex-basis:100%;order:-1;margin:0 0 6px}
   .ckind{display:none}
 }
+
+/* ---------- Suche, Sortierung, Größe ---------- */
+.listtools{display:flex;align-items:center;gap:10px;margin-top:16px}
+.search{flex:1;min-width:0;display:flex;align-items:center;gap:10px;height:52px;padding:0 14px;border-radius:10px;
+     background:var(--inset);cursor:text;transition:box-shadow .12s}
+.search:focus-within{box-shadow:0 0 0 2px var(--acc)}
+.search svg{flex:none}
+.search input{flex:1;min-width:0;border:0;outline:0;background:transparent;padding:0;font-family:var(--ct_font_regular);
+     font-size:15.5px;color:var(--tx)}
+.search input::placeholder{color:var(--tx3)}
+.search input::-webkit-search-cancel-button{cursor:pointer}
+.sfield.sort{width:200px;flex:none}
+.thead .sz,.trow .sz{text-align:right;padding-right:18px}
+.trow .sz{color:var(--tx2);font-size:13.5px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.trow mark{background:var(--ct_D1_50);color:inherit;border-radius:3px}
+.sfield.workers{width:170px;flex:none}
+.foot .sfield.workers>.ct-select-trigger{min-height:52px}

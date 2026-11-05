@@ -378,7 +378,13 @@ class ConversionEngine:
         self.ffmpeg_found = found is not None
         self.ffmpeg = found or "ffmpeg"
         self.cancel_event = threading.Event()
-        self.current_proc = None
+        self._lock = threading.Lock()          # shared state of a running batch
+        self._procs = set()                    # running child processes (for cancel)
+        self._claimed = set()                  # output names handed out in this batch
+        self._active = {}                      # file number -> name, while it runs
+        self._workers, self._verb, self._total, self._done = 1, "", 0, 0
+        self._ai_lock = threading.Lock()       # one rembg worker process
+        self._gpu_lock = threading.Lock()      # one Real-ESRGAN run at a time
         self._ai_proc = None
         self._ai_q = None
         self._ai_err = None
@@ -401,12 +407,14 @@ class ConversionEngine:
 
     def cancel(self):
         self.cancel_event.set()
-        proc = self.current_proc
-        if proc and proc.poll() is None:
-            try:
-                proc.terminate()
-            except Exception:
-                pass
+        with self._lock:
+            procs = list(self._procs)
+        for proc in procs:
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
 
     def _ffmpeg_error(self, err):
         """Pull the meaningful cause out of ffmpeg's stderr, not the generic tail."""
@@ -732,7 +740,12 @@ class ConversionEngine:
         return None
 
     def _upscale_image(self, src, out_png, factor, mode):
-        """Upscale an image with realesrgan-ncnn-vulkan. Returns None or an error."""
+        """Upscale an image with realesrgan-ncnn-vulkan. Returns None or an error.
+        Runs one image at a time even in parallel batches (it fills the GPU)."""
+        with self._gpu_lock:
+            return self._upscale_image_locked(src, out_png, factor, mode)
+
+    def _upscale_image_locked(self, src, out_png, factor, mode):
         exe = resolve_realesrgan(load_config().get("realesrgan_path"))
         if not exe:
             return ("Real-ESRGAN nicht gefunden — den Ordner realesrgan-ncnn-vulkan "
@@ -765,12 +778,7 @@ class ConversionEngine:
         if models_dir.exists():
             cmd += ["-m", str(models_dir)]
         try:
-            self.current_proc = subprocess.Popen(
-                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                creationflags=NO_WINDOW)
-            _, err = self.current_proc.communicate()
-            rc = self.current_proc.returncode
-            self.current_proc = None
+            rc, err = self._run_proc(cmd)
         except PermissionError:
             return ("Real-ESRGAN darf nicht ausgeführt werden. Einmalig im Terminal beheben:\n"
                     f'      chmod +x "{exe}"\n'
@@ -783,7 +791,12 @@ class ConversionEngine:
         return None
 
     def _ai_cutout(self, src, out_png, ai_opts=None):
-        """Run rembg in the worker process. Returns None on success, else an error."""
+        """Run rembg in the worker process. Returns None on success, else an error.
+        The worker answers one request at a time, so parallel files queue here."""
+        with self._ai_lock:
+            return self._ai_cutout_locked(src, out_png, ai_opts)
+
+    def _ai_cutout_locked(self, src, out_png, ai_opts=None):
         err = self._ensure_ai_worker()
         if err:
             return err
@@ -955,151 +968,258 @@ class ConversionEngine:
                 return cand
             n += 1
 
-    def run(self, folder, files, target, opts):
-        """Convert `files` (paths below `folder`) to `target`. Blocks until done
-        or cancelled; returns {"ok", "total", "out_root", "cancelled"}."""
+    def _claim(self, dst):
+        """Like _unique_path, but safe while several files run at once: a name
+        handed out during this batch is never handed out again."""
+        with self._lock:
+            cand, n = dst, 0
+            while cand.exists() or cand in self._claimed:
+                n += 1
+                cand = dst.with_name(f"{dst.stem}{n:02d}{dst.suffix}")
+            self._claimed.add(cand)
+            return cand
+
+    def _run_proc(self, cmd):
+        """Run a command so that cancel() can stop it; returns (returncode, stderr)."""
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, errors="replace", creationflags=NO_WINDOW)
+        with self._lock:
+            self._procs.add(proc)
+        if self.cancel_event.is_set():
+            proc.terminate()
+        try:
+            _, err = proc.communicate()
+        finally:
+            with self._lock:
+                self._procs.discard(proc)
+        return proc.returncode, err
+
+    # -- batch: several files at once ---------------------------------------
+
+    def _step(self, n, name, phase):
+        """Report that file n is now in `phase` (Analysiere, Konvertiere, …)."""
+        with self._lock:
+            self._active[n] = name
+        if self._workers == 1:
+            self.status(f"{phase} {n}/{self._total}", name)
+        else:
+            self._show_batch()
+
+    def _show_batch(self):
+        with self._lock:
+            names = [self._active[k] for k in sorted(self._active)]
+            done, total = self._done, self._total
+        self.status(f"{self._verb} · {done}/{total} fertig",
+                    ("gleichzeitig: " + ", ".join(names)) if names else "")
+
+    def _batch(self, items, workers, verb, work):
+        """Run work(n, item, log) for every item, up to `workers` at a time.
+        With several workers each file's log lines come out as one block once
+        it is done, so the log stays readable. Returns the results in item order
+        (None where a file was not run or got stopped by cancel())."""
+        total = len(items)
+        workers = max(1, min(int(workers or 1), total or 1))
+        self._workers, self._verb, self._total, self._done = workers, verb, total, 0
+        self._active, self._claimed = {}, set()
+        results = [None] * total
+        order = iter(range(total))
+        take = threading.Lock()
+
+        def one(k):
+            buf = []
+            log = self.log if workers == 1 else buf.append
+            try:
+                results[k] = work(k + 1, items[k], log)
+            except FileNotFoundError as e:
+                log(f"   ✗ Fehler: {e} — ist FFmpeg installiert?")
+                results[k] = False
+            except Exception as e:
+                log(f"   ✗ Fehler: {e}")
+                results[k] = False
+            finally:
+                with self._lock:
+                    for line in buf:
+                        self.log(line)
+                    self._active.pop(k + 1, None)
+                    if results[k] is not None:
+                        self._done += 1
+                    done = self._done
+                self.progress(done, total)
+                if workers > 1:
+                    self._show_batch()
+
+        def runner():
+            while not self.cancel_event.is_set():
+                with take:
+                    k = next(order, None)
+                if k is None:
+                    return
+                one(k)
+
+        if workers == 1:
+            runner()
+        else:
+            threads = [threading.Thread(target=runner, daemon=True) for _ in range(workers)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        return results
+
+    def _finish(self, ok, total, out_root, word, **extra):
+        cancelled = self.cancel_event.is_set()
+        if cancelled:
+            self.log(f"Abgebrochen nach {ok}/{total}.")
+        else:
+            self.log(f"✔ Fertig: {ok}/{total} {word}. Ausgabe in {out_root}")
+        self.cancel_event.clear()
+        return {"ok": ok, "total": total, "out_root": str(out_root), "cancelled": cancelled,
+                **extra}
+
+    # -- conversion -----------------------------------------------------------
+
+    def run(self, folder, files, target, opts, workers=1):
+        """Convert `files` (paths below `folder`) to `target`, `workers` files at
+        a time. Blocks until done or cancelled; returns {"ok", "total",
+        "out_root", "cancelled"}."""
         folder = Path(folder)
         out_root = folder / f"{target}{OUTPUT_SUFFIX}"
-        total = len(files)
-        ok = 0
-        for i, src in enumerate(files, 1):
+        results = self._batch(files, workers, "Konvertiere",
+                              lambda n, src, log: self._convert_one(
+                                  n, src, folder, out_root, target, opts, log))
+        return self._finish(sum(1 for r in results if r), len(files), out_root, "erfolgreich")
+
+    def _convert_one(self, n, src, folder, out_root, target, opts, log):
+        """One file of run(): True = converted, False = skipped/failed,
+        None = stopped by cancel()."""
+        rel = src.relative_to(folder)
+        dst = out_root / rel.with_suffix(f".{target}")
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst = self._claim(dst)  # never overwrite: name, name01, name02, …
+        self._step(n, src.name, "Analysiere")
+
+        audio_mode = opts.get("audio_mode", "keep") if target in VIDEO_FORMATS else "keep"
+        uses_audio = target not in IMAGE_FORMATS and audio_mode != "remove"
+        norm_loud = opts["normalize"] and opts.get("norm_mode", "peak") == "loudness"
+        probe = (self.probe_media(src)
+                 if uses_audio and (audio_mode == "split" or norm_loud) else None)
+
+        gain_db = None
+        if opts["normalize"] and not norm_loud and uses_audio:
+            max_vol = self.detect_max_volume(src)
             if self.cancel_event.is_set():
-                break
-            rel = src.relative_to(folder)
-            dst = out_root / rel.with_suffix(f".{target}")
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst = self._unique_path(dst)  # never overwrite: name, name01, name02, …
+                return None
+            if max_vol is None:
+                log(f"   {src.name}: Pegel nicht lesbar, Normalisierung übersprungen")
+            else:
+                gain_db = round(opts["target_db"] - max_vol, 1)
 
-            audio_mode = opts.get("audio_mode", "keep") if target in VIDEO_FORMATS else "keep"
-            uses_audio = target not in IMAGE_FORMATS and audio_mode != "remove"
-            norm_loud = opts["normalize"] and opts.get("norm_mode", "peak") == "loudness"
-            probe = (self.probe_media(src)
-                     if uses_audio and (audio_mode == "split" or norm_loud) else None)
-
-            gain_db = None
-            if opts["normalize"] and not norm_loud and uses_audio:
-                self.status(f"Analysiere {i}/{total}", src.name)
-                max_vol = self.detect_max_volume(src)
+        duration = None
+        window = None          # (start, end) to keep, once silence is removed
+        if (opts["trim"] or opts.get("silence")) and target in AUDIO_FORMATS:
+            duration = self.detect_duration(src)
+            if self.cancel_event.is_set():
+                return None
+            if duration is None:
+                log(f"   {src.name}: Länge nicht lesbar, Kürzen/Stille übersprungen")
+            elif opts["trim"] and duration - opts["trim_start"] - opts["trim_end"] <= 0:
+                log(f"   ÜBERSPRUNGEN {rel}: Kürzen ({opts['trim_start']} s + "
+                    f"{opts['trim_end']} s) lässt von {duration:.2f} s nichts übrig")
+                return False
+            elif opts.get("silence"):
+                a = max(0.0, opts["trim_start"]) if opts["trim"] else 0.0
+                b = duration - max(0.0, opts["trim_end"]) if opts["trim"] else duration
+                window = self.detect_silence_window(src, (a, b), opts["silence_db"],
+                                                    max(0.0, opts["silence_pad"]))
                 if self.cancel_event.is_set():
-                    break
-                if max_vol is None:
-                    self.log(f"   {src.name}: Pegel nicht lesbar, Normalisierung übersprungen")
-                else:
-                    gain_db = round(opts["target_db"] - max_vol, 1)
+                    return None
+                if window is None:
+                    log(f"   ÜBERSPRUNGEN {rel}: enthält nur Stille "
+                        f"(unter {opts['silence_db']:g} dB)")
+                    return False
+                front, back = window[0] - a, b - window[1]
+                sec = lambda v: f"{v:.2f} s".replace(".", ",")
+                log(f"   Stille entfernt: {sec(front)} vorn, {sec(back)} hinten"
+                    if front > 0.005 or back > 0.005
+                    else "   keine Stille am Anfang/Ende gefunden")
 
-            duration = None
-            window = None          # (start, end) to keep, once silence is removed
-            if (opts["trim"] or opts.get("silence")) and target in AUDIO_FORMATS:
-                duration = self.detect_duration(src)
-                if self.cancel_event.is_set():
-                    break
-                if duration is None:
-                    self.log(f"   {src.name}: Länge nicht lesbar, Kürzen/Stille übersprungen")
-                elif opts["trim"] and duration - opts["trim_start"] - opts["trim_end"] <= 0:
-                    self.log(f"   ÜBERSPRUNGEN {rel}: Kürzen ({opts['trim_start']} s + "
-                             f"{opts['trim_end']} s) lässt von {duration:.2f} s "
-                             f"nichts übrig")
-                    self.progress(i, total)
-                    continue
-                elif opts.get("silence"):
-                    a = max(0.0, opts["trim_start"]) if opts["trim"] else 0.0
-                    b = duration - max(0.0, opts["trim_end"]) if opts["trim"] else duration
-                    self.status(f"Analysiere {i}/{total}", src.name)
-                    window = self.detect_silence_window(src, (a, b), opts["silence_db"],
-                                                        max(0.0, opts["silence_pad"]))
-                    if self.cancel_event.is_set():
-                        break
-                    if window is None:
-                        self.log(f"   ÜBERSPRUNGEN {rel}: enthält nur Stille "
-                                 f"(unter {opts['silence_db']:g} dB)")
-                        self.progress(i, total)
-                        continue
-                    front, back = window[0] - a, b - window[1]
-                    sec = lambda v: f"{v:.2f} s".replace(".", ",")
-                    self.log(f"   Stille entfernt: {sec(front)} vorn, {sec(back)} hinten"
-                             if front > 0.005 or back > 0.005
-                             else "   keine Stille am Anfang/Ende gefunden")
+        loudness = None
+        if norm_loud and uses_audio:
+            span = window or ((max(0.0, opts["trim_start"]),
+                               duration - max(0.0, opts["trim_end"]))
+                              if opts["trim"] and duration and target in AUDIO_FORMATS
+                              else None)
+            measured = self.measure_loudness(src, opts["target_lufs"], opts["target_tp"], span)
+            if self.cancel_event.is_set():
+                return None
+            if measured is None:
+                log(f"   {src.name}: Lautheit nicht messbar (Stille?), "
+                    f"Normalisierung übersprungen")
+            else:
+                loudness = measured["filter"]
+                de = lambda v: f"{v:.1f}".replace(".", ",")
+                log(f"   Lautheit {de(measured['input_i'])} LUFS → "
+                    f"{de(opts['target_lufs'])} LUFS")
 
-            loudness = None
-            if norm_loud and uses_audio:
-                self.status(f"Analysiere {i}/{total}", src.name)
-                span = window or ((max(0.0, opts["trim_start"]),
-                                   duration - max(0.0, opts["trim_end"]))
-                                  if opts["trim"] and duration and target in AUDIO_FORMATS
-                                  else None)
-                measured = self.measure_loudness(src, opts["target_lufs"], opts["target_tp"], span)
-                if self.cancel_event.is_set():
-                    break
-                if measured is None:
-                    self.log(f"   {src.name}: Lautheit nicht messbar (Stille?), "
-                             f"Normalisierung übersprungen")
-                else:
-                    loudness = measured["filter"]
-                    de = lambda v: f"{v:.1f}".replace(".", ",")
-                    self.log(f"   Lautheit {de(measured['input_i'])} LUFS → "
-                             f"{de(opts['target_lufs'])} LUFS")
+        dims = None
+        edge_sum = (opts["img_trim_l"] + opts["img_trim_r"]
+                    + opts["img_trim_t"] + opts["img_trim_b"])
+        if (target in IMAGE_FORMATS and opts["img_trim"] and edge_sum > 0
+                and not opts["img_resize"]):
+            dims = self.detect_dimensions(src)
+            if self.cancel_event.is_set():
+                return None
+            if dims is None:
+                log(f"   {src.name}: Größe nicht lesbar, beschneide ohne "
+                    f"Zurückstrecken (Ergebnis wird etwas kleiner)")
+            elif (opts["img_trim_l"] + opts["img_trim_r"] >= dims[0]
+                  or opts["img_trim_t"] + opts["img_trim_b"] >= dims[1]):
+                log(f"   ÜBERSPRUNGEN {rel}: Beschneiden entfernt das ganze "
+                    f"{dims[0]}x{dims[1]}-Bild")
+                return False
 
-            dims = None
-            edge_sum = (opts["img_trim_l"] + opts["img_trim_r"]
-                        + opts["img_trim_t"] + opts["img_trim_b"])
-            if (target in IMAGE_FORMATS and opts["img_trim"] and edge_sum > 0
-                    and not opts["img_resize"]):
-                dims = self.detect_dimensions(src)
-                if self.cancel_event.is_set():
-                    break
-                if dims is None:
-                    self.log(f"   {src.name}: Größe nicht lesbar, beschneide ohne "
-                             f"Zurückstrecken (Ergebnis wird etwas kleiner)")
-                elif (opts["img_trim_l"] + opts["img_trim_r"] >= dims[0]
-                      or opts["img_trim_t"] + opts["img_trim_b"] >= dims[1]):
-                    self.log(f"   ÜBERSPRUNGEN {rel}: Beschneiden entfernt das ganze "
-                             f"{dims[0]}x{dims[1]}-Bild")
-                    self.progress(i, total)
-                    continue
+        has_alpha = False
+        if target == "webm":
+            has_alpha = self.detect_has_alpha(src)
+            if self.cancel_event.is_set():
+                return None
 
-            has_alpha = False
-            if target == "webm":
-                has_alpha = self.detect_has_alpha(src)
-                if self.cancel_event.is_set():
-                    break
+        self._step(n, src.name, "Konvertiere")
+        log(f"→ {rel}")
+        # ffmpeg on macOS Homebrew often lacks libwebp, so for webp we let
+        # ffmpeg produce a lossless PNG (all trim/resize/alpha handling intact)
+        # and encode the final webp with Pillow, which bundles its own encoder.
+        webp_via_pillow = (target == "webp")
+        ff_dst = dst.with_suffix(".png") if webp_via_pillow else dst
+        ff_target = "png" if webp_via_pillow else target
 
-            self.status(f"Konvertiere {i}/{total}", src.name)
-            self.log(f"→ {rel}")
-            # ffmpeg on macOS Homebrew often lacks libwebp, so for webp we let
-            # ffmpeg produce a lossless PNG (all trim/resize/alpha handling intact)
-            # and encode the final webp with Pillow, which bundles its own encoder.
-            webp_via_pillow = (target == "webp")
-            ff_dst = dst.with_suffix(".png") if webp_via_pillow else dst
-            ff_target = "png" if webp_via_pillow else target
-
-            # AI background removal can't be done by ffmpeg: run rembg first and
-            # feed the transparent cutout into the normal trim/resize/encode flow.
-            ff_src = src
-            up_temp = None
-            ai_temp = None
-            ai_error = None
+        # AI background removal can't be done by ffmpeg: run rembg first and
+        # feed the transparent cutout into the normal trim/resize/encode flow.
+        ff_src = src
+        temps = []
+        ai_error = None
+        try:
             if target in IMAGE_FORMATS and opts.get("img_upscale"):
-                self.status(f"Hochskalieren {i}/{total}", src.name)
+                self._step(n, src.name, "Hochskalieren")
                 mode = opts.get("img_upscale_mode", "Photo")
-                self.log(f"   hochskalieren ×{opts.get('img_upscale_factor', '4')} "
-                         f"({'Foto' if mode == 'Photo' else mode}) …")
+                log(f"   hochskalieren ×{opts.get('img_upscale_factor', '4')} "
+                    f"({'Foto' if mode == 'Photo' else mode}) …")
                 up_temp = dst.with_name(dst.stem + "__up.png")
-                up_err = self._upscale_image(ff_src, up_temp,
-                                             opts.get("img_upscale_factor", "4"),
-                                             opts.get("img_upscale_mode", "Photo"))
-                if up_err:
-                    ai_error = up_err
-                    up_temp = None
-                else:
+                ai_error = self._upscale_image(ff_src, up_temp,
+                                               opts.get("img_upscale_factor", "4"),
+                                               opts.get("img_upscale_mode", "Photo"))
+                temps.append(up_temp)
+                if ai_error is None:
                     ff_src = up_temp
                     if dims is not None:  # trim-rescale target must follow the new size
                         dims = self.detect_dimensions(ff_src) or dims
 
             if ai_error is None and target in IMAGE_FORMATS and opts.get("img_bg_mode") == "ai":
-                self.status(f"KI-Freistellung {i}/{total}", src.name)
-                self.log("   Hintergrund mit KI entfernen …")
+                self._step(n, src.name, "KI-Freistellung")
+                log("   Hintergrund mit KI entfernen …")
                 ai_temp = dst.with_name(dst.stem + "__aicut.png")
-                err_msg = self._ai_cutout(ff_src, ai_temp, {
+                temps.append(ai_temp)
+                ai_error = self._ai_cutout(ff_src, ai_temp, {
                     "erode": opts.get("img_ai_erode", 0),
                     "feather": opts.get("img_ai_feather", 0.0),
                     "matting": opts.get("img_ai_matting", False),
@@ -1107,28 +1227,21 @@ class ConversionEngine:
                     "mat_bg": opts.get("img_ai_bg", 10),
                     "mat_erode": opts.get("img_ai_mat_erode", 10),
                 })
-                if err_msg:
-                    ai_error = err_msg
-                    ai_temp = None
-                else:
+                if ai_error is None:
                     ff_src = ai_temp
 
             if ai_error is not None:
                 rc, err = 1, ai_error
             else:
-                self.current_proc = subprocess.Popen(
+                self._step(n, src.name, "Konvertiere")
+                rc, err = self._run_proc(
                     self.build_command(ff_src, ff_dst, ff_target, opts, gain_db,
                                        duration, dims, has_alpha, loudness, window,
-                                       probe and probe["rate"]),
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                    creationflags=NO_WINDOW)
-                _, err = self.current_proc.communicate()
-                rc = self.current_proc.returncode
-                self.current_proc = None
+                                       probe and probe["rate"]))
 
             if self.cancel_event.is_set():
-                self.log(f"   gestoppt bei {rel} (diese Datei ist eventuell unvollständig)")
-                break
+                log(f"   gestoppt bei {rel} (diese Datei ist eventuell unvollständig)")
+                return None
             if rc == 0 and webp_via_pillow:
                 try:
                     from PIL import Image
@@ -1146,104 +1259,69 @@ class ConversionEngine:
             split_out = None
             if rc == 0 and audio_mode == "split":
                 if not probe["audio"]:
-                    self.log("   (keine Tonspur — nichts abzutrennen)")
+                    log("   (keine Tonspur — nichts abzutrennen)")
                 else:
                     # the audio stays as long as the video, so no trim/silence window here
                     fmt = opts.get("split_format", "mp3")
-                    split_out = self._unique_path(dst.with_suffix(f".{fmt}"))
-                    self.status(f"Ton abtrennen {i}/{total}", src.name)
-                    self.current_proc = subprocess.Popen(
+                    split_out = self._claim(dst.with_suffix(f".{fmt}"))
+                    self._step(n, src.name, "Ton abtrennen")
+                    arc, aerr = self._run_proc(
                         self.build_command(src, split_out, fmt, opts, gain_db,
-                                           loudness=loudness, src_rate=probe["rate"]),
-                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                        errors="replace", creationflags=NO_WINDOW)
-                    _, aerr = self.current_proc.communicate()
-                    arc = self.current_proc.returncode
-                    self.current_proc = None
+                                           loudness=loudness, src_rate=probe["rate"]))
                     if self.cancel_event.is_set():
-                        self.log(f"   gestoppt bei {rel} (der Ton ist eventuell unvollständig)")
-                        break
+                        log(f"   gestoppt bei {rel} (der Ton ist eventuell unvollständig)")
+                        return None
                     if arc != 0:
                         rc, err = arc, "Ton abtrennen: " + self._ffmpeg_error(aerr)
                         split_out = None
             if rc == 0:
-                ok += 1
-                self.log(f"   ✓ {dst.relative_to(folder)}")
+                log(f"   ✓ {dst.relative_to(folder)}")
                 if split_out:
-                    self.log(f"   ✓ {split_out.relative_to(folder)}")
+                    log(f"   ✓ {split_out.relative_to(folder)}")
             else:
-                self.log(f"   ✗ Fehlgeschlagen: {self._ffmpeg_error(err)}")
-            if ai_temp is not None:
+                log(f"   ✗ {rel}: {self._ffmpeg_error(err)}")
+            return rc == 0
+        finally:
+            for temp in temps:
                 try:
-                    ai_temp.unlink()
+                    temp.unlink()
                 except Exception:
                     pass
-            if up_temp is not None:
-                try:
-                    up_temp.unlink()
-                except Exception:
-                    pass
-            self.progress(i, total)
 
-        cancelled = self.cancel_event.is_set()
-        if cancelled:
-            self.log(f"Abgebrochen nach {ok}/{total}.")
-        else:
-            self.log(f"✔ Fertig: {ok}/{total} erfolgreich. Ausgabe in {out_root}")
-        self.cancel_event.clear()
-        self.current_proc = None
-        return {"ok": ok, "total": total, "out_root": str(out_root), "cancelled": cancelled}
-
-    def trim(self, folder, jobs, fast=False):
+    def trim(self, folder, jobs, fast=False, workers=1):
         """Cut each (src, start, end) in `jobs` (paths below `folder`) and save it
         in the same format under '<folder>/trim - converted/'. Originals stay
         untouched, nothing gets overwritten. Returns like run(), plus a
         per-file "results" list."""
         folder = Path(folder)
         out_root = folder / TRIM_FOLDER
-        total = len(jobs)
-        ok = 0
-        results = []
-        for i, (src, start, end) in enumerate(jobs, 1):
-            if self.cancel_event.is_set():
-                break
-            rel = src.relative_to(folder)
-            dst = out_root / rel
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst = self._unique_path(dst)
-            self.status(f"Trimme {i}/{total}", src.name)
-            self.log(f"→ {rel}   {fmt_time(start)} – {fmt_time(end)} "
-                     f"(Länge {fmt_time(end - start)})")
-            info = self.probe_media(src)
-            has_alpha = (not fast and src.suffix.lower() == ".webm"
-                         and self.detect_has_alpha(src))
-            self.current_proc = subprocess.Popen(
-                self.build_trim_command(src, dst, start, end, info, fast, has_alpha),
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                errors="replace", creationflags=NO_WINDOW)
-            _, err = self.current_proc.communicate()
-            rc = self.current_proc.returncode
-            self.current_proc = None
-            if self.cancel_event.is_set():
-                self.log(f"   gestoppt bei {rel} (diese Datei ist eventuell unvollständig)")
-                break
-            if rc == 0:
-                ok += 1
-                out = str(dst.relative_to(folder))
-                self.log(f"   ✓ {out}")
-                results.append({"rel": str(rel), "ok": True, "out": out})
-            else:
-                msg = self._ffmpeg_error(err)
-                self.log(f"   ✗ Fehlgeschlagen: {msg}")
-                results.append({"rel": str(rel), "ok": False, "error": msg})
-            self.progress(i, total)
+        results = self._batch(jobs, workers, "Trimme",
+                              lambda n, job, log: self._trim_one(
+                                  n, job, folder, out_root, fast, log))
+        results = [r for r in results if r]
+        return self._finish(sum(1 for r in results if r["ok"]), len(jobs), out_root,
+                            "getrimmt", results=results)
 
-        cancelled = self.cancel_event.is_set()
-        if cancelled:
-            self.log(f"Abgebrochen nach {ok}/{total}.")
-        else:
-            self.log(f"✔ Fertig: {ok}/{total} getrimmt. Ausgabe in {out_root}")
-        self.cancel_event.clear()
-        self.current_proc = None
-        return {"ok": ok, "total": total, "out_root": str(out_root),
-                "cancelled": cancelled, "results": results}
+    def _trim_one(self, n, job, folder, out_root, fast, log):
+        src, start, end = job
+        rel = src.relative_to(folder)
+        dst = out_root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst = self._claim(dst)
+        self._step(n, src.name, "Trimme")
+        log(f"→ {rel}   {fmt_time(start)} – {fmt_time(end)} (Länge {fmt_time(end - start)})")
+        info = self.probe_media(src)
+        has_alpha = (not fast and src.suffix.lower() == ".webm"
+                     and self.detect_has_alpha(src))
+        rc, err = self._run_proc(self.build_trim_command(src, dst, start, end, info, fast,
+                                                         has_alpha))
+        if self.cancel_event.is_set():
+            log(f"   gestoppt bei {rel} (diese Datei ist eventuell unvollständig)")
+            return None
+        if rc == 0:
+            out = str(dst.relative_to(folder))
+            log(f"   ✓ {out}")
+            return {"rel": str(rel), "ok": True, "out": out}
+        msg = self._ffmpeg_error(err)
+        log(f"   ✗ {rel}: {msg}")
+        return {"rel": str(rel), "ok": False, "error": msg}

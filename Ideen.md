@@ -14,20 +14,22 @@ Stand: Analyse nach dem Redesign. Aufwand grob geschätzt (S = Stunden, M = ein 
   mit Schwelle und Rand; Pausen in der Mitte bleiben.
 - **Ton entfernen / abtrennen** bei Videos — Video ohne Ton, auf Wunsch der Ton als eigene
   Datei (mp3/wav/opus) mit gleichem Namen daneben.
+- **Mehrere Dateien gleichzeitig** — einstellbar (Automatisch, 1–4); jede Datei schreibt ihren
+  Protokoll-Block am Stück, Abbrechen stoppt alle laufenden Prozesse.
+- **„Ausgabeordner öffnen“** im Protokoll — merkt sich den letzten Lauf auch über einen Neustart.
+- **Suche und Sortierung** in der Dateiliste, dazu eine Größen-Spalte.
+- **Einzelne Dateien per Drag & Drop** — bilden eine Liste mit gemeinsamem Basisordner.
 
 ## Schneller und angenehmer arbeiten
 
 | Idee | Nutzen | Aufwand |
 |---|---|---|
 | **Fortschritt innerhalb einer Datei** (`ffmpeg -progress`) mit Restzeit | Bei langen Videos sieht man heute nur „1/1“ — wirkt wie eingefroren | S |
-| **Mehrere Dateien parallel** (2–4 FFmpeg-Prozesse) | Bilder- und Audiostapel deutlich schneller | M |
 | **Hardware-Kodierung** auf dem Mac (VideoToolbox) als Option | H.264/HEVC-Videos mehrfach schneller | S |
-| **„Ausgabeordner öffnen“** nach dem Lauf, Doppelklick im Protokoll öffnet die Datei | Spart den Weg in den Finder | S |
 | **Fehlgeschlagene erneut versuchen** — nur die Dateien mit ✗ neu starten | Weniger Suchen im Protokoll | S |
 | **Vorhandene Ergebnisse überspringen** statt `name01` anzulegen | Abgebrochene Stapel einfach fortsetzen | S |
-| **Suche und Sortierung** in der Dateiliste (Name, Größe, Dauer) | Große Ordner übersichtlicher | S |
-| **Dateigröße/Dauer/Auflösung** als Spalten, nach dem Lauf „vorher → nachher“ | Sieht sofort, was die Konvertierung spart | M |
-| **Einzelne Dateien** per Drag & Drop (nicht nur Ordner) | Schneller für Einzelfälle | S |
+| **Dauer/Auflösung** als Spalten (Größe gibt es schon), nach dem Lauf „vorher → nachher“ | Sieht sofort, was die Konvertierung spart | M |
+| **Doppelklick im Protokoll** öffnet die erzeugte Datei | Ergebnis sofort prüfen | S |
 | **Eigener Ausgabeordner** und Namensschema (Präfix/Suffix, Nummerierung) | Ergebnisse direkt dort, wo sie gebraucht werden | M |
 
 ## Video
