@@ -22,6 +22,7 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from functools import wraps
 from pathlib import Path
@@ -55,6 +56,8 @@ class Api:
         self._files: dict[str, Path] = {}      # relativer Pfad -> Datei, sortiert
         self._loose = False                    # True: einzeln abgelegte Dateien
         self._cfg = core.load_config()         # Parallel-Einstellung, letzter Ausgabeordner
+        self._est_gen = 0                      # jüngste Schätzung „Bilder verkleinern“
+        self._est_cache: dict = {}             # (Datei, Stand, Einstellungen) -> Größe danach
         self._presets = core.load_presets()
         self._running = False
         self._status = {"title": "", "text": ""}
@@ -110,6 +113,7 @@ class Api:
             "parallel": str(self._cfg.get("parallel", "auto")),
             "auto_workers": self._auto_workers(set()),
             "last_output": self._last_output(),
+            "trash": self._trash_available(),
         }
 
     # -------------------------------------------------------------- Ordner
@@ -460,7 +464,7 @@ class Api:
     # ---------------------------------------------------------------- Lauf
 
     @_guard
-    def start(self, rels: list, values: dict) -> dict:
+    def start(self, rels: list, values: dict, options: dict | None = None) -> dict:
         try:
             form = core.coerce_form(values or {})
         except ValueError:
@@ -474,11 +478,104 @@ class Api:
                 raise ValueError("Mindestens eine Datei auswählen (Kopfzeile anklicken "
                                  "für alle).")
             folder, target = self._folder, form["target"]
+            if target == core.SHRINK_TARGET:
+                return self._start_shrink(folder, files, form, bool((options or {}).get("replace")))
             opts = core.conversion_opts(form)
             workers = self._workers_for({core.media_kind(target)}, len(files))
             return self._launch("convert", files, "Konvertiere",
                                 f"Konvertiere {len(files)} Datei(en) nach {target} …", workers,
                                 lambda: self._engine.run(folder, files, target, opts, workers))
+
+    def _start_shrink(self, folder, files, form, replace) -> dict:
+        images = [p for p in files if core.media_kind(p.suffix) == "image"]
+        if not images:
+            raise ValueError("Unter den ausgewählten Dateien ist kein Bild.")
+        if replace and not self._trash_available():
+            raise ValueError("Für „Originale ersetzen“ fehlt das Paket send2trash — bitte "
+                             "den Installer erneut ausführen.")
+        level = {"lossless": "verlustfrei", "balanced": "ausgewogen", "strong": "stark"}
+        fmt = {"webp": "WebP", "avif": "AVIF", "keep": "Format behalten",
+               "smallest": "kleinste Datei"}
+        where = "ersetzt die Originale" if replace else f"nach „{core.SHRINK_FOLDER}“"
+        others = len(files) - len(images)
+        skipped = f" ({others} Nicht-Bild(er) übersprungen)" if others else ""
+        workers = self._workers_for({"image"}, len(images))
+        return self._launch("shrink", images, "Verkleinere",
+                            f"Verkleinere {len(images)} Bild(er) — {level[form['shrink_level']]}, "
+                            f"{fmt[form['shrink_format']]}, {where}{skipped} …", workers,
+                            lambda: self._engine.shrink(folder, images, form, replace, workers))
+
+    @staticmethod
+    def _trash_available() -> bool:
+        try:
+            import send2trash  # noqa: F401
+            return True
+        except ImportError:
+            return False
+
+    @_guard
+    def shrink_estimate(self, rels: list, values: dict) -> dict:
+        """Hochrechnung für „Bilder verkleinern“: bis zu 12 der ausgewählten Bilder
+        (kleine bis große) werden im Speicher verkleinert, das Verhältnis je
+        Dateityp wird auf alle ausgewählten Bilder übertragen."""
+        import image_shrink
+        form = core.coerce_form(values or {})
+        settings = {"level": form["shrink_level"], "fmt": form["shrink_format"],
+                    "max_edge": int(form["shrink_max"]), "strip": form["shrink_strip"]}
+        with self._lock:
+            self._est_gen += 1
+            gen = self._est_gen
+            chosen = [self._files[r] for r in (rels or []) if r in self._files]
+        images = [p for p in chosen if core.media_kind(p.suffix) == "image"]
+        if not images:
+            return {"count": 0, "others": len(chosen)}
+        sized = sorted(((p, p.stat().st_size) for p in images), key=lambda x: x[1])
+        before = sum(size for _, size in sized)
+        k = min(12, len(sized))
+        picks = sorted({round(i * (len(sized) - 1) / max(1, k - 1)) for i in range(k)})
+        per_ext: dict[str, list] = {}           # Endung -> [vorher, nachher]
+        t0, sampled = time.time(), 0
+        for i in picks:
+            if gen != self._est_gen:
+                return {"stale": True}          # Einstellungen haben sich geändert
+            if sampled and time.time() - t0 > 6:
+                break
+            path, size = sized[i]
+            key = (str(path), path.stat().st_mtime, tuple(settings.values()))
+            after = self._est_cache.get(key)
+            if after is None:
+                try:
+                    result = image_shrink.shrink(path, **settings)
+                except Exception:
+                    continue
+                after = len(result.data) if result.data else size
+                self._est_cache[key] = after
+            acc = per_ext.setdefault(path.suffix.lower(), [0, 0])
+            acc[0] += size
+            acc[1] += after
+            sampled += 1
+        if not sampled:
+            return {"count": len(images), "others": len(chosen) - len(images), "before": before}
+        overall = sum(a for _, a in per_ext.values()) / max(1, sum(b for b, _ in per_ext.values()))
+        ratio = lambda ext: (per_ext[ext][1] / per_ext[ext][0]) if ext in per_ext else overall
+        after = sum(size * ratio(p.suffix.lower()) for p, size in sized)
+        return {"count": len(images), "others": len(chosen) - len(images), "sampled": sampled,
+                "before": before, "after": round(after)}
+
+    @_guard
+    def listing(self) -> dict:
+        """Aktuelle Dateiliste (z. B. nachdem Originale ersetzt wurden)."""
+        if self._folder is None:
+            return {"folder": None, "files": []}
+        return self._listing()
+
+    def _after_replace(self, moved: dict) -> None:
+        """Liste nach „Originale ersetzen“ an die neuen Dateien anpassen."""
+        if not self._loose:
+            self._set_files(self._folder, self._scan(self._folder), loose=False)
+            return
+        files = [Path(moved.get(str(p), str(p))) for p in self._files.values()]
+        self._set_files(self._folder, [p for p in files if p.exists()], loose=True)
 
     def _launch(self, kind, files, verb, header, workers, run) -> dict:
         """Startet einen Lauf (Konvertieren oder Trimmen) im Hintergrund."""
@@ -506,6 +603,9 @@ class Api:
                 self._cfg["last_output"] = result["out_root"]
                 core.save_config(self._cfg)
             outcome["last_output"] = self._last_output()
+            if result.get("replaced"):
+                self._after_replace(result.get("moved", {}))
+                outcome["reload"] = True
         except FileNotFoundError as e:
             outcome["error"] = str(e)
             self._log(f"✗ Fehler: {e} — ist FFmpeg installiert?")

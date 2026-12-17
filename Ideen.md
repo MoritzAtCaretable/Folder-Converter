@@ -19,6 +19,9 @@ Stand: Analyse nach dem Redesign. Aufwand grob geschätzt (S = Stunden, M = ein 
 - **„Ausgabeordner öffnen“** im Protokoll — merkt sich den letzten Lauf auch über einen Neustart.
 - **Suche und Sortierung** in der Dateiliste, dazu eine Größen-Spalte.
 - **Einzelne Dateien per Drag & Drop** — bilden eine Liste mit gemeinsamem Basisordner.
+- **Bilder verkleinern** — drei Stufen, WebP/AVIF/Format behalten/kleinste Datei, längste Seite
+  begrenzen, Metadaten entfernen; geschätzte Ersparnis vorab, Ergebnis als Kopie oder anstelle
+  der Originale (die in den Papierkorb wandern).
 
 ## Schneller und angenehmer arbeiten
 
@@ -58,9 +61,9 @@ Stand: Analyse nach dem Redesign. Aufwand grob geschätzt (S = Stunden, M = ein 
 |---|---|---|
 | **Vorher/Nachher-Vorschau** für Hintergrundentfernung und Farbschlüssel | Einstellungen testen, bevor der Stapel läuft | M |
 | **Hintergrundfarbe beim JPG-Export** (Transparenz → Weiß/eigene Farbe) | Transparenz geht heute einfach verloren (oft schwarzer Rand/Hintergrund) | S |
-| **Weitere Formate**: HEIC (iPhone) und AVIF lesen, AVIF schreiben | iPhone-Fotos direkt verarbeiten | M |
+| **Weitere Formate**: HEIC (iPhone) und AVIF als Quelle lesen | iPhone-Fotos direkt verarbeiten | M |
 | **Drehen/Spiegeln, Rand/Leinwand, Wasserzeichen** | Häufige Kleinanpassungen | M |
-| **Metadaten (EXIF/GPS) entfernen** | Datenschutz beim Weitergeben | S |
+| **Vorher/Nachher-Vergleich** beim Verkleinern (Ausschnitt in Originalgröße) | Stufe sicher wählen | M |
 
 ## Organisation und Qualität
 

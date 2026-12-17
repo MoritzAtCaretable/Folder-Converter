@@ -2,7 +2,12 @@
 
 # Oberfläche: natives Fenster mit HTML (WKWebView auf macOS, WebView2 auf Windows)
 pywebview>=5
-# Pipette „Aus Bild“ und WebP-Export
-pillow
+# Pipette „Aus Bild“, WebP-Export und „Bilder verkleinern“ (ab 11.3 mit AVIF)
+pillow>=11.3
 # KI-Hintergrundentfernung
 rembg[cpu]
+# „Bilder verkleinern“: PNG mit 256 Farben, verlustfreie JPG-Optimierung,
+# Originale beim Ersetzen in den Papierkorb statt löschen
+imagequant
+mozjpeg-lossless-optimization
+send2trash

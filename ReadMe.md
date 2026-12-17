@@ -16,6 +16,8 @@ Läuft auf **macOS** und **Windows**.
   - Audio → `mp3`, `opus`, `wav` — normalisieren nach Spitzenpegel oder Lautheit
     (EBU R128, z. B. −16 LUFS), Stille am Anfang/Ende entfernen, Kürzen
   - Bilder → `png`, `jpg`, `webp` (Skalieren, Zuschneiden, Qualität)
+- **Bilder verkleinern** — Speicherplatz sparen (WebP, AVIF oder Format behalten, drei Stufen),
+  mit geschätzter Ersparnis vorab; Ergebnis als Kopie oder anstelle der Originale
 - **Hintergrund entfernen** (nur Bilder, für `png`/`webp`):
   - **Color-Key** – entfernt eine bestimmte Farbe (Pipette „From image" holt sie direkt aus dem Bild)
   - **KI (automatisch)** – erkennt das Motiv und schneidet den Rest frei; optional mit Alpha-Matting für feine Kanten
@@ -154,6 +156,26 @@ sie zurück.
 Video ohne Ton und den Ton als eigene Datei mit gleichem Namen daneben (z. B. `clip.webm` +
 `clip.mp3`); Normalisieren, Bitrate, Samplerate und Kanäle gelten für diese Tondatei.
 
+### Bilder verkleinern
+
+Unter „Konvertieren nach“ → **Bilder verkleinern**. Nur die ausgewählten Bilder werden
+bearbeitet, andere Dateien übersprungen.
+
+- **Stufe**: *Verlustfrei* (Pixel bleiben exakt gleich — z. B. PNG-Fotos als verlustfreies WebP,
+  JPGs ohne Neukodierung enger gepackt), *Ausgewogen* (kaum sichtbarer Unterschied, meist
+  80–97 % kleiner) oder *Stark* (kleinste Dateien, bei genauem Hinsehen sichtbar).
+- **Format**: *WebP* (empfohlen, kann Transparenz, überall lesbar), *AVIF* (noch kleiner, ältere
+  Programme zeigen es nicht an), *Format behalten* (JPG bleibt JPG, PNG wird auf bis zu 256
+  Farben reduziert) oder *Kleinste Datei wählen* (probiert alle und nimmt je Bild die kleinste).
+- **Längste Seite höchstens** verkleinert große Fotos (nur verkleinern, nie vergrößern).
+- **Metadaten entfernen** löscht Kamera-, GPS- und Aufnahmedaten; Farbprofil und Drehung bleiben.
+- **Geschätzte Ersparnis**: Die App verkleinert bis zu 12 der ausgewählten Bilder probeweise
+  und rechnet das Ergebnis auf alle hoch.
+- Wird ein Bild nicht kleiner (oder ist es animiert), bleibt das Original unverändert.
+- Standardmäßig landen die Ergebnisse in `verkleinert - converted`. Mit **Originale ersetzen**
+  (mit Rückfrage) treten sie an die Stelle der Originale; die Originale kommen in den
+  Papierkorb, das Dateidatum bleibt erhalten, die Endung kann sich ändern (z. B. `.png` → `.webp`).
+
 ### Trimmen
 
 1. Videos und/oder Audios in der Liste anhaken, dann **Trimmen** (rechts über der Liste).
@@ -211,7 +233,8 @@ die macOS-Quarantäne setzt sie beim ersten Upscaling selbst — es ist nichts v
 ## Was landet im Repository?
 
 Ins Git gehören: `Converter.py` (Start), `converter_core.py` (Konvertier-Logik),
-`webui_api.py` (Brücke zur Oberfläche), `media_preview.py` (Vorschau fürs Trimmen), der Ordner
+`webui_api.py` (Brücke zur Oberfläche), `media_preview.py` (Vorschau fürs Trimmen),
+`image_shrink.py` (Bilder verkleinern), der Ordner
 `webui/` (HTML/CSS/JS, Schriften, Icon),
 `requirements.txt`, die Icons, `install.sh`/`install.bat`, `README.md` und der
 `realesrgan/`-Ordner. **Nicht** ins Git gehören die maschinenspezifischen Startdateien

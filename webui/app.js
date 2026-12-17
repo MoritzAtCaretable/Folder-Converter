@@ -98,7 +98,8 @@ function confirmBox({ title, body = "", pre = "", ok = "Weiter", cancel = "Abbre
       </div>`, () => resolve(false), tag);
     $("[data-no]", sheet).onclick = () => { close(); resolve(false); };
     $("[data-yes]", sheet).onclick = () => { close(); resolve(true); };
-    $("[data-yes]", sheet).focus();
+    // Bei gefährlichen Aktionen soll ein versehentliches Enter nichts auslösen.
+    $(danger ? "[data-no]" : "[data-yes]", sheet).focus();
   });
 }
 
@@ -202,11 +203,13 @@ const HEX_RE = /^#?[0-9a-f]{6}$/i;
 function syncForm() {
   const { form, bad } = readForm();
   const t = form.target;
-  const kind = S.formats.video.includes(t) ? "video" : S.formats.audio.includes(t) ? "audio" : "image";
+  const kind = t === "shrink" ? "shrink"
+    : S.formats.video.includes(t) ? "video" : S.formats.audio.includes(t) ? "audio" : "image";
   $("#secVideo").hidden = kind !== "video";
   // ohne Tonspur gibt es für Video-Ziele nichts einzustellen
   $("#secAudio").hidden = !(kind === "audio" || (kind === "video" && form.audio_mode !== "remove"));
   $("#secImage").hidden = kind !== "image";
+  $("#secShrink").hidden = kind !== "shrink";
   for (const d of $$("[data-dim]")) d.classList.toggle("dim", !form[d.dataset.dim]);
   // data-show="key=wert|wert" (key "kind" = Art des Zielformats)
   for (const d of $$("[data-show]")) {
@@ -231,6 +234,7 @@ function syncForm() {
   if (cap) cap.textContent = "Preset laden" + (changed ? " · geändert" : "");
   $("#btnDelete").disabled = !cur;
   updateFooter();
+  scheduleEstimate();
 }
 
 /* ---------- Presets ---------- */
@@ -490,6 +494,7 @@ function updateSel() {
   $("#toggleAll").title = all ? "Auswahl aufheben" : "Alle auswählen";
   updateTrimButton();
   updateFooter();
+  scheduleEstimate();
 }
 
 /* Klick schaltet um, Shift-Klick schaltet den Bereich seit dem letzten Klick,
@@ -649,7 +654,22 @@ async function start() {
   }
   const rels = selectedShown().map(f => f.rel);
   if (!rels.length) { notice("Mindestens eine Datei auswählen (Kopfzeile anklicken für alle)."); return; }
-  const r = await api("start", rels, form);
+  const options = {};
+  if (form.target === "shrink") {
+    const images = selectedShown().filter(f => f.kind === "image").length;
+    if (!images) { notice("Unter den ausgewählten Dateien ist kein Bild."); return; }
+    if ($("#shrinkReplace").classList.contains("on")) {
+      const ok = await confirmBox({
+        title: "Originale ersetzen?",
+        body: `${images} Bild(er) werden durch die verkleinerten Fassungen ersetzt. Die Originale kommen in den Papierkorb und lassen sich von dort zurückholen.`
+          + (form.shrink_format !== "keep" ? "\n\nDie Dateiendung kann sich dabei ändern (z.\u00a0B. .png → .webp)." : ""),
+        ok: "Ersetzen", danger: true,
+      });
+      if (!ok) return;
+      options.replace = true;
+    }
+  }
+  const r = await api("start", rels, form, options);
   if (!r) return;
   S.lastJob = r.job;
   if (S.finishedJob !== r.job) setRunning(true);
@@ -690,16 +710,73 @@ function finish(o) {
   S.phase = o.state === "running" ? "idle" : o.state;
   if ($("#modal").dataset.tag === "stop") $(".sheet")?.dismiss();   // Lauf ist schon vorbei
   if (o.kind === "trim") trimResults(o);
-  const failed = (o.total || 0) - (o.ok || 0), verb = o.kind === "trim" ? "getrimmt" : "konvertiert";
+  if (o.reload) refreshListing();          // Originale wurden ersetzt
+  const failed = (o.total || 0) - (o.ok || 0);
+  const verb = { trim: "getrimmt", shrink: "verkleinert" }[o.kind] || "konvertiert";
+  const saved = o.kind === "shrink" && o.before ? ` — ${savingText(o.before, o.after)}` : "";
   if (o.state === "done") {
     toast(failed ? `${o.ok}/${o.total} ${verb} — ${failed} fehlgeschlagen (siehe Protokoll).`
-                 : `${o.ok}/${o.total} ${verb}.`, failed ? "err" : "ok");
+                 : `${o.ok}/${o.total} ${verb}${saved}.`, failed ? "err" : "ok");
   } else if (o.state === "cancelled") {
     toast(`Abgebrochen — ${o.ok}/${o.total} erledigt.`);
   } else if (o.state === "failed") {
     toast(o.error || "Konvertierung fehlgeschlagen.", "err");
   }
   updateFooter();
+  scheduleEstimate();
+}
+
+const savingText = (before, after) =>
+  `${fmtSize(before)} → ${fmtSize(after)} (−${Math.max(0, Math.round(100 * (1 - after / before)))} %)`;
+
+async function refreshListing() {
+  const r = await api("listing");
+  if (!r || !r.folder) return;
+  S.folder = r.folder; S.files = r.files || []; S.sel.clear(); S.anchor = -1;
+  $("#folderName").textContent = r.folder.name;
+  renderFiles();
+}
+
+/* ---------- Geschätzte Ersparnis („Bilder verkleinern“) ---------- */
+let estTimer = null, estKey = "";
+
+function scheduleEstimate() {
+  if (S.segs.target !== "shrink" || T.open || S.running) return;
+  const { form } = readForm();
+  const rels = selectedShown().map(f => f.rel);
+  const key = JSON.stringify([form.shrink_level, form.shrink_format, form.shrink_max, form.shrink_strip, rels]);
+  if (key === estKey) return;
+  estKey = key;
+  clearTimeout(estTimer);
+  if (!rels.length) { showEstimate(null); return; }
+  $("#shrinkEst").classList.add("busy");
+  $("#estNote").textContent = "wird geschätzt …";
+  estTimer = setTimeout(async () => {          // erst rechnen, wenn nicht mehr umgeschaltet wird
+    let r = null;
+    try { r = await window.pywebview.api.shrink_estimate(rels, form); } catch (e) { r = null; }
+    if (key !== estKey || !r || r.stale) return;
+    showEstimate(r);
+  }, 450);
+}
+
+function showEstimate(r) {
+  const box = $("#shrinkEst");
+  box.classList.remove("busy");
+  box.classList.toggle("empty", !r || !r.sampled);
+  let pct = "–", main = "Bilder auswählen, um die Ersparnis zu schätzen", note = "";
+  if (r && r.ok === false) { main = "Schätzung nicht möglich"; note = r.error || ""; }
+  else if (r && !r.count) { main = "Unter den ausgewählten Dateien ist kein Bild"; }
+  else if (r && !r.sampled) { main = "Schätzung nicht möglich"; note = "Die Bilder ließen sich nicht lesen."; }
+  else if (r) {
+    const save = 1 - r.after / r.before;
+    pct = save > 0.005 ? `−${Math.round(save * 100)} %` : "±0 %";
+    main = `${fmtSize(r.before)} → ca. ${fmtSize(r.after)}`;
+    note = `geschätzt an ${r.sampled} von ${r.count} Bild(ern)`
+      + (r.others ? ` · ${r.others} Nicht-Bild(er) werden übersprungen` : "");
+  }
+  $("#estPct").textContent = pct;
+  $("#estMain").textContent = main;
+  $("#estNote").textContent = note;
 }
 
 function setBar(done, total) {
@@ -710,8 +787,9 @@ function setBar(done, total) {
 
 function updateFooter(status) {
   const btn = $("#btnStart");
-  if ($("#startLabel").textContent !== (T.open ? "Alle trimmen" : "Konvertierung starten")) {
-    $("#startLabel").textContent = T.open ? "Alle trimmen" : "Konvertierung starten";
+  const label = T.open ? "Alle trimmen" : S.segs.target === "shrink" ? "Bilder verkleinern" : "Konvertierung starten";
+  if ($("#startLabel").textContent !== label) {
+    $("#startLabel").textContent = label;
     $("#startIcon").outerHTML = T.open
       ? ICON.scissors.replace("<svg ", '<svg id="startIcon" ').replace(/width="16" height="16"/, 'width="19" height="19"').replace('stroke-width="2"', 'stroke-width="2.4"')
       : START_ICON;
@@ -728,11 +806,12 @@ function updateFooter(status) {
   let text = T.open ? trimSummary()
     : !S.folder ? "Kein Ordner geladen"
     : !S.files.length ? "Keine Mediendateien im Ordner"
-    : `${n} von ${S.shown.length} ausgewählt → ${S.segs.target || ""}`;
+    : `${n} von ${S.shown.length} ausgewählt → ${S.segs.target === "shrink" ? "verkleinern" : S.segs.target || ""}`;
   if (phase === "done") {
     title = "Fertig";
     text = T.open ? `${o.ok}/${o.total} getrimmt — gespeichert in „trim - converted“`
-                  : `${o.ok}/${o.total} konvertiert — ${n} ausgewählt für den nächsten Lauf`;
+      : o.kind === "shrink" ? `${o.ok}/${o.total} verkleinert — ${savingText(o.before || 0, o.after || 0)}`
+      : `${o.ok}/${o.total} konvertiert — ${n} ausgewählt für den nächsten Lauf`;
   }
   if (phase === "cancelled") { title = "Abgebrochen"; text = `${o.ok}/${o.total} vor dem Stopp erledigt`; }
   if (phase === "failed") { title = "Fehlgeschlagen"; text = o.error || "Siehe Protokoll"; }
@@ -915,6 +994,12 @@ async function boot() {
   $("#btnUpdate").onclick = checkUpdate;
   $("#btnClearLog").onclick = () => { $("#log").innerHTML = ""; };
   $("#btnOpenOut").onclick = () => api("open_output");
+  const replace = $("#shrinkReplace");
+  replace.onclick = () => setCheck(replace, !replace.classList.contains("on"));
+  if (!st.trash) {
+    replace.disabled = true;
+    replace.title = "Dafür fehlt das Paket send2trash — bitte den Installer erneut ausführen.";
+  }
   $("#btnClearFiles").onclick = clearFiles;
   setLastOutput(st.last_output);
   const par = $("#parallel");

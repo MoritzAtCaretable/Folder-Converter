@@ -94,6 +94,12 @@ CHANNELS = ["Keep", "1", "2"]
 
 OUTPUT_SUFFIX = " - converted"
 TRIM_FOLDER = "trim" + OUTPUT_SUFFIX
+# "Bilder verkleinern": its own target next to the formats (see image_shrink.py)
+SHRINK_TARGET = "shrink"
+SHRINK_FOLDER = "verkleinert" + OUTPUT_SUFFIX
+SHRINK_LEVELS = ["lossless", "balanced", "strong"]
+SHRINK_FORMATS = ["webp", "avif", "keep", "smallest"]
+SHRINK_MAX_EDGES = ["0", "3840", "2560", "1920", "1280"]
 PRESET_FILE = Path.home() / ".folder_converter" / "presets.json"
 
 # When launched via pythonw (no console), child processes would otherwise flash
@@ -122,6 +128,17 @@ def fmt_time(seconds):
     m, s = divmod(rest, 60)
     sec = f"{s:05.2f}".replace(".", ",")
     return f"{int(h)}:{int(m):02d}:{sec}" if h else f"{int(m)}:{sec}"
+
+
+def fmt_size(num):
+    """1234567 -> '1,2 MB'."""
+    units = ["B", "KB", "MB", "GB", "TB"]
+    v, u = float(num), 0
+    while v >= 1024 and u < len(units) - 1:
+        v /= 1024
+        u += 1
+    text = f"{v:.0f}" if u == 0 or v >= 100 else f"{v:.1f}"
+    return text.replace(".", ",") + " " + units[u]
 
 
 def _app_dir():
@@ -246,6 +263,9 @@ DEFAULT_FORM = {
     "silence": False, "silence_db": -50.0, "silence_pad": 0.1,
     # video targets: keep the audio track, drop it, or save it as its own file
     "audio_mode": "keep", "split_format": "mp3",
+    # "Bilder verkleinern"
+    "shrink_level": "balanced", "shrink_format": "webp", "shrink_max": "0",
+    "shrink_strip": True,
 }
 
 NORM_MODES = ["peak", "loudness"]
@@ -258,7 +278,7 @@ FLOAT_FIELDS = {"target_db", "trim_start", "trim_end",
                 "img_bg_similarity", "img_bg_blend", "img_ai_feather",
                 "target_lufs", "target_tp", "silence_db", "silence_pad"}
 BOOL_FIELDS = {"resize", "normalize", "trim", "img_resize", "img_trim",
-               "img_ai_matting", "img_upscale", "silence"}
+               "img_ai_matting", "img_upscale", "silence", "shrink_strip"}
 
 DEFAULT_PRESETS = {
     "To Opus (peak normalize)": {
@@ -297,8 +317,12 @@ def coerce_form(values):
             form[key] = bool(v)
         else:
             form[key] = str(v).strip()
-    if form["target"] not in TARGET_FORMATS:
+    if form["target"] not in TARGET_FORMATS + [SHRINK_TARGET]:
         raise ValueError(f"unknown target format: {form['target']}")
+    for key, allowed in (("shrink_level", SHRINK_LEVELS), ("shrink_format", SHRINK_FORMATS),
+                         ("shrink_max", SHRINK_MAX_EDGES)):
+        if form[key] not in allowed:
+            form[key] = DEFAULT_FORM[key]
     if form["norm_mode"] not in NORM_MODES:
         form["norm_mode"] = "peak"
     if form["audio_mode"] not in AUDIO_MODES:
@@ -1325,3 +1349,77 @@ class ConversionEngine:
         msg = self._ffmpeg_error(err)
         log(f"   ✗ {rel}: {msg}")
         return {"rel": str(rel), "ok": False, "error": msg}
+
+    # -- "Bilder verkleinern" -------------------------------------------------
+
+    def shrink(self, folder, files, opts, replace=False, workers=1):
+        """Make the images among `files` smaller (see image_shrink.py). The
+        results go to '<folder>/verkleinert - converted/', or with replace=True
+        in place of the originals, which are moved to the trash. Returns like
+        run(), plus the sizes before/after and, for replace, the renamed files."""
+        import image_shrink
+        folder = Path(folder)
+        out_root = folder if replace else folder / SHRINK_FOLDER
+        settings = {"level": opts["shrink_level"], "fmt": opts["shrink_format"],
+                    "max_edge": int(opts["shrink_max"]), "strip": opts["shrink_strip"]}
+        totals = {"before": 0, "after": 0}
+        moved = {}
+        results = self._batch(files, workers, "Verkleinere",
+                              lambda n, src, log: self._shrink_one(
+                                  n, src, folder, out_root, settings, replace, log, totals, moved,
+                                  image_shrink))
+        ok = sum(1 for r in results if r)
+        before, after = totals["before"], totals["after"]
+        if before:
+            self.log(f"   Gesamt: {fmt_size(before)} → {fmt_size(after)} "
+                     f"({-100 * (1 - after / before):.0f} %)")
+        return self._finish(ok, len(files), out_root, "verkleinert", before=before, after=after,
+                            replaced=bool(replace),
+                            moved={str(a): str(b) for a, b in moved.items()})
+
+    def _shrink_one(self, n, src, folder, out_root, settings, replace, log, totals, moved,
+                    image_shrink):
+        rel = src.relative_to(folder)
+        if media_kind(src.suffix) != "image":
+            log(f"   ÜBERSPRUNGEN {rel}: kein Bild")
+            return False
+        self._step(n, src.name, "Verkleinere")
+        stat = src.stat()
+        result = image_shrink.shrink(src, **settings)
+        if self.cancel_event.is_set():
+            return None
+        if result.data is None:
+            # nothing smaller came out: the output folder still gets the image
+            if not replace:
+                dst = out_root / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, self._claim(dst))
+            log(f"   = {rel}: {result.note}, Original übernommen")
+            after = stat.st_size
+        else:
+            if replace:
+                dst = src if result.ext == src.suffix.lower().lstrip(".") else \
+                    self._claim(src.with_suffix(f".{result.ext}"))
+                tmp = dst.with_name(dst.name + ".fc-tmp")
+                tmp.write_bytes(result.data)
+                try:
+                    from send2trash import send2trash
+                    send2trash(str(src))
+                except Exception:
+                    tmp.unlink(missing_ok=True)
+                    raise
+                tmp.replace(dst)
+                os.utime(dst, (stat.st_atime, stat.st_mtime))   # keep the date
+                with self._lock:
+                    moved[src] = dst
+            else:
+                dst = self._claim(out_root / rel.with_suffix(f".{result.ext}"))
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(result.data)
+            after = len(result.data)
+            log(f"   ✓ {dst.relative_to(folder)}   {fmt_size(stat.st_size)} → {fmt_size(after)} "
+                f"({-100 * (1 - after / stat.st_size):.0f} %) · {result.note}")
+        with self._lock:
+            totals["before"] += stat.st_size
+            totals["after"] += after
+        return True

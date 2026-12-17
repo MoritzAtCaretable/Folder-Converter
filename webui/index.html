@@ -143,6 +143,52 @@
             <div class="seg s3 big" data-k="target"><button data-v="png">png</button><button data-v="jpg">jpg</button><button data-v="webp">webp</button></div>
           </div>
         </div>
+        <div class="shrinkpick">
+          <div class="cap">Speicherplatz sparen</div>
+          <div class="seg s1 big" data-k="target"><button data-v="shrink"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"></path></svg>Bilder verkleinern<span>kleinere Dateien, Format wählbar</span></button></div>
+        </div>
+
+        <!-- Bilder verkleinern -->
+        <div class="sect" id="secShrink">
+          <h3>Bilder verkleinern</h3>
+          <div class="line">
+            <div class="lb grow">Stufe</div>
+            <div class="seg auto" data-k="shrink_level"><button data-v="lossless">Verlustfrei</button><button data-v="balanced">Ausgewogen</button><button data-v="strong">Stark</button></div>
+          </div>
+          <div class="note" data-show="shrink_level=lossless">Die Pixel bleiben exakt gleich. Spart vor allem bei PNG-Fotos (als WebP) und packt JPGs ohne Neukodierung enger.</div>
+          <div class="note" data-show="shrink_level=balanced">Kaum sichtbarer Unterschied, meist 80–97 % kleiner — für die meisten Bilder die beste Wahl.</div>
+          <div class="note" data-show="shrink_level=strong">Kleinste Dateien; bei genauem Hinsehen sind Unterschiede sichtbar, etwa in Farbverläufen.</div>
+          <div class="g2">
+            <div class="sfield" data-select-field><select data-k="shrink_format" aria-label="Format" data-caption="Format">
+              <option value="webp">WebP (empfohlen)</option>
+              <option value="avif">AVIF (am kleinsten)</option>
+              <option value="keep">Format behalten</option>
+              <option value="smallest">Kleinste Datei wählen</option>
+            </select></div>
+            <div class="sfield" data-select-field><select data-k="shrink_max" aria-label="Längste Seite höchstens" data-caption="Längste Seite höchstens">
+              <option value="0">Nicht ändern</option>
+              <option value="3840">3840 px (4K)</option>
+              <option value="2560">2560 px</option>
+              <option value="1920">1920 px (Full HD)</option>
+              <option value="1280">1280 px</option>
+            </select></div>
+          </div>
+          <div class="note" data-show="shrink_format=webp">WebP kann Transparenz und wird von allen aktuellen Browsern und Programmen angezeigt.</div>
+          <div class="note" data-show="shrink_format=avif">AVIF ist noch etwas kleiner und kann Transparenz, ältere Programme (z. B. ältere Office-Versionen) zeigen es aber nicht an. Bei „Verlustfrei“ wird WebP verwendet.</div>
+          <div class="note" data-show="shrink_format=keep">JPG bleibt JPG, PNG bleibt PNG (dann mit bis zu 256 Farben), BMP und TIFF werden PNG.</div>
+          <div class="note" data-show="shrink_format=smallest">Probiert WebP, AVIF und das Originalformat und nimmt je Bild die kleinste Datei — die Ergebnisse können verschiedene Formate haben.</div>
+          <button class="check" data-k="shrink_strip"><span class="box"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"></path></svg></span><span class="lb">Metadaten entfernen</span><span class="aside">Kamera, GPS-Ort, Aufnahmedaten — Farbprofil und Drehung bleiben</span></button>
+          <div class="estimate" id="shrinkEst">
+            <div class="est-pct" id="estPct">–</div>
+            <div class="est-txt">
+              <div class="cap">Geschätzte Ersparnis</div>
+              <div class="est-main" id="estMain">Bilder auswählen, um die Ersparnis zu schätzen</div>
+              <div class="note" id="estNote"></div>
+            </div>
+          </div>
+          <div class="rule"></div>
+          <button class="check" id="shrinkReplace"><span class="box"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"></path></svg></span><span class="lb">Originale ersetzen</span><span class="aside">statt Kopien in „verkleinert - converted“ — die Originale kommen in den Papierkorb</span></button>
+        </div>
 
         <!-- Video -->
         <div class="sect" id="secVideo">

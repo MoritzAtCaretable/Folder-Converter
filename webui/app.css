@@ -192,7 +192,8 @@ button{font:inherit;color:inherit}
 .check{display:flex;align-items:center;gap:12px;cursor:pointer;min-height:28px;padding:0;border:0;background:none;text-align:left}
 .check.on .box{background:var(--acc);border-color:var(--acc)}
 .check.on .box svg{opacity:1}
-.check .aside{font-size:13.5px;color:var(--tx2)}
+.check .lb{white-space:nowrap}
+.check .aside{font-size:13.5px;color:var(--tx2);min-width:0}
 .check .aside.warn{color:var(--ct_fail)}
 .check.small .lb{font-size:15px}
 
@@ -385,3 +386,18 @@ button{font:inherit;color:inherit}
 .trow mark{background:var(--ct_D1_50);color:inherit;border-radius:3px}
 .sfield.workers{width:170px;flex:none}
 .foot .sfield.workers>.ct-select-trigger{min-height:52px}
+
+/* ---------- Bilder verkleinern ---------- */
+.shrinkpick{margin-top:14px}
+.shrinkpick .cap{margin-bottom:6px}
+.seg.s1{grid-template-columns:minmax(0,1fr)}
+.shrinkpick .seg button{gap:10px;justify-content:flex-start;padding:0 16px}
+.shrinkpick .seg button span{font-family:var(--ct_font_regular);font-size:13.5px;opacity:.75;margin-left:auto}
+.estimate{display:flex;align-items:center;gap:18px;padding:14px 18px;border-radius:12px;background:var(--inset)}
+.estimate .est-pct{flex:none;min-width:96px;font-family:var(--ct_font_bold);font-size:30px;color:var(--acc);
+     font-variant-numeric:tabular-nums}
+.estimate .est-txt{flex:1;min-width:0}
+.estimate .est-main{font-family:var(--ct_font_medium);font-size:16px;margin-top:2px}
+.estimate .note{margin-top:2px}
+.estimate.busy .est-pct,.estimate.busy .est-main{opacity:.45}
+.estimate.empty .est-pct{color:var(--tx3)}
